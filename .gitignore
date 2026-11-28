@@ -1,0 +1,24 @@
+# 构建产物
+*.tgz
+*.tmp
+.tmp-*
+
+# 依赖与运行时（都在 DSH 的 profile 里，不进仓库）
+node_modules/
+
+# 端到端与手工验证留下的产物：里面是真实会话内容
+_e2e/
+_e2e-batch/
+_e2e-split/
+_e2e-export/
+
+# 已下线的探测插件源码，仅本地保留
+probe/
+
+# 编辑器
+.vscode/
+.idea/
+
+# �ֹ����ݵľɰ�Դ�룬�����ֿ�
+ui/_backup/
+

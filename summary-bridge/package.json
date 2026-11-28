@@ -1,0 +1,35 @@
+{
+  "name": "summary-bridge",
+  "version": "0.1.4",
+  "private": true,
+  "description": "把会话里的提问整理成 Markdown 笔记：选择性汇总、多篇拆分，零宿主 SDK 依赖。",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml"
+  },
+  "bin": {
+    "summary-bridge": "bin/cli.js"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "bin/",
+    "src/",
+    "skills/",
+    "hooks/",
+    "tools/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

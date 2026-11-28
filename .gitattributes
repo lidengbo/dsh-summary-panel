@@ -1,0 +1,5 @@
+# 统一换行，避免 Windows 检出时整文件“变更”
+* text=auto
+
+# PowerShell 脚本保持 CRLF（PS 5.1 更稳）
+*.ps1 text eol=crlf
