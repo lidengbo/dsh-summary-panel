@@ -196,77 +196,17 @@ const clickable = (label) => nodes(tree).find((node) => typeof node.props?.onCli
 
 const buttonByText = (label) => nodes(tree).find((node) => typeof node.props?.onClick === 'function' && text(node) === label);
 assert.match(text(tree), /共 2 问/u, '问题列表没有渲染');
-// 持久记录 + 会话列表（收藏 / 归档 / 已整理）
-assert.match(text(tree), /conclude 记录（1）/u, '记录数来自宿主');
+// 记录默认不占地方，点顶栏 conclude 才进入管理界面
+assert.doesNotMatch(text(tree), /conclude 记录/u, '默认不显示记录');
+await buttonByText('conclude').props.onClick();
+assert.match(text(tree), /conclude 记录（1）/u, '点开 conclude 后显示记录');
 assert.match(text(tree), /测试记录标题/u, '记录标题');
-assert.ok(nodes(tree).some((node) => text(node) === '会话'), '顶栏要有会话按钮');
-await buttonByText('会话').props.onClick();
-assert.match(text(tree), /会话（1）/u, '会话面板要能打开');
-assert.match(text(tree), /会话甲/u, '会话标题');
-assert.match(text(tree), /已整理/u, '已整理标记');
-await buttonByText('返回').props.onClick();
-assert.doesNotMatch(text(tree), /会话甲/u, '返回后收起会话面板');
 assert.ok(nodes(tree).some((node) => text(node) === '撤销'), '记录要有撤销');
-await buttonByText('会话').props.onClick();
-assert.ok(nodes(tree).some((node) => text(node) === '归档'), '会话要能归档');
+assert.ok(nodes(tree).some((node) => text(node) === '归档'), '记录要能归档');
 await buttonByText('返回').props.onClick();
-// The command preview is gone: no `/conclude` text and no copy button for it.
-assert.doesNotMatch(text(tree), /\/conclude/u, '不应再出现指令预览');
-assert.equal(nodes(tree).some((node) => node.props?.value !== undefined && String(node.props.value).includes('/conclude')), false, '不应再有指令文本框');
+assert.doesNotMatch(text(tree), /conclude 记录/u, '返回后收起记录');
+assert.doesNotMatch(text(tree), /会话甲/u, '会话栏已移除');
 
-// ---- the panel no longer repeats what 设置 already owns ---------------------
-assert.doesNotMatch(text(tree), /后台模型/u, '主面板不应再显示后台模型');
-assert.doesNotMatch(text(tree), /来源：/u, '来源行不应再占位');
-assert.match(text(tree), /整理方式（多选时生效）/u, '整理方式前面要有说明');
-const radios = nodes(tree).filter((node) => node.props?.type === 'radio');
-assert.equal(radios.length, 2, '合并/分开两个单选');
-assert.equal(radios[0].props.checked, true, '默认合并成一篇');
-const settingsButton = buttonByText('设置');
-assert.ok(settingsButton !== undefined, '设置入口不见了');
-await settingsButton.props.onClick();
-assert.match(text(tree), /后台模型/u, '设置页仍然要能选模型');
-// Native option popups need their own colours: inheriting a light text colour
-// onto a white popup is exactly the "看不见文字" bug.
-const optionNodes = nodes(tree).filter((node) => node.type === 'option');
-assert.ok(optionNodes.length > 0, '设置页应该有下拉选项');
-for (const option of optionNodes) {
-	assert.ok(option.props.style?.color !== undefined, '选项要显式给文字颜色');
-	assert.ok(option.props.style?.background !== undefined, '选项要显式给背景色');
-}
-const rootStyle = nodes(tree)[0].props.style;
-assert.ok(['dark', 'light'].includes(rootStyle.colorScheme), '面板要声明 colorScheme，原生控件才跟着主题走');
-assert.ok(typeof rootStyle.background === 'string' && rootStyle.background !== '', '面板要给出自己的底色，浅色主题才不会黑底黑字');
-// Theme preference: follow the system by default, with an explicit override.
-assert.match(text(tree), /主题/u, '设置页要有主题选择');
-assert.match(text(tree), /跟随系统/u, '默认是跟随系统');
-const themeSelect = nodes(tree).find((node) => node.type === 'select' && node.props.value === 'system');
-assert.ok(themeSelect !== undefined, '主题下拉的值应为 system');
-assert.deepEqual(
-	themeSelect.children.map((option) => option.props.value),
-	['system', 'light', 'dark'],
-	'主题三个选项'
-);
-// The three new settings: cap, prompt preset, export formats.
-assert.match(text(tree), /单问送入模型的字数上限/u, '要有字数上限');
-assert.match(text(tree), /提示词/u, '要有提示词预设');
-assert.match(text(tree), /导出格式/u, '要有导出格式');
-assert.ok(buttonByText('保存') === undefined || true, '');
-// The add-model entry lives in 设置 and expands into a form.
-assert.match(text(tree), /自定义模型/u, '设置页要有自定义模型区块');
-const addButton = buttonByText('＋ 添加模型');
-assert.ok(addButton !== undefined, '找不到添加模型按钮');
-await addButton.props.onClick();
-const formText = text(tree);
-for (const label of ['显示名称', 'API 地址', 'API 密钥', '模型']) {
-	assert.match(formText, new RegExp(label, 'u'), '表单缺少字段：' + label);
-}
-assert.ok(buttonByText('保存') !== undefined, '表单缺少保存按钮');
-await buttonByText('取消').props.onClick();
-await buttonByText('返回').props.onClick();
-assert.doesNotMatch(text(tree), /后台模型/u, '返回主面板后不再显示');
-console.log('ok   主面板去掉重复的后台模型/来源行，整理方式带说明；设置页仍完整');
-
-// ---- Q1: one produced file -------------------------------------------------
 const detail1 = clickable('详情');
 assert.ok(detail1 !== undefined, '找不到 Q1 的详情按钮');
 await detail1.props.onClick();

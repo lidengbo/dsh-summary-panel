@@ -562,7 +562,7 @@ window.__ModuleLoader__.load({
 			const [sessionFile, setSessionFile] = React.useState('');
 			const [sessionId, setSessionId] = React.useState('');
 			const [showSettings, setShowSettings] = React.useState(false);
-			const [showSessions, setShowSessions] = React.useState(false);
+			const [showRecords, setShowRecords] = React.useState(false);
 			const [questionFilter, setQuestionFilter] = React.useState('all');
 			const [source, setSource] = React.useState('');
 			const [message, setMessage] = React.useState('');
@@ -1147,63 +1147,93 @@ window.__ModuleLoader__.load({
 					h('strong', null, '总结'),
 					h('span', { style: styles.hint }, loading ? '读取中…' : '共 ' + questions.length + ' 问 · 已选 ' + selected.size),
 					h('span', { style: { flex: '1 1 auto' } }),
-					h('button', { type: 'button', style: styles.button, onClick: () => { setShowSessions((value) => !value); setShowSettings(false); } }, showSessions ? '返回' : '会话'),
-					h('button', { type: 'button', style: styles.button, onClick: () => { setShowSettings((value) => !value); setShowSessions(false); } }, showSettings ? '返回' : '设置'),
+					h('button', { type: 'button', style: styles.button, onClick: () => { setShowRecords((value) => !value); setShowSettings(false); } }, showRecords ? '返回' : 'conclude'),
+					h('button', { type: 'button', style: styles.button, onClick: () => { setShowSettings((value) => !value); setShowRecords(false); } }, showSettings ? '返回' : '设置'),
 					h('button', { type: 'button', style: styles.button, onClick: refresh }, '刷新')
 				),
-				error === '' ? null : h('div', { style: { color: 'salmon', fontSize: 12 } }, error),
-				message === '' ? null : h('div', { style: { fontSize: 12, color: 'rgba(255,196,0,.95)', padding: '2px 2px 0' } }, message),
-				// 会话面板：收藏 / 归档 / 是否已整理。用顶栏按钮切换，避免被列表滚走。
-				showSessions
-					? h(
-					'div',
-					{ style: { border: '1px solid rgba(127,127,127,.2)', borderRadius: 8, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 6 } },
-					h('span', { style: { fontSize: 12, fontWeight: 600, opacity: 0.85 } }, '会话（' + sessionRows.length + (sessionFilter === 'only' ? ' 已归档' : '') + '）'),
-					h(
+				showRecords
+					? (() => {
+					const list = records;
+					const act = async (action, id) => {
+						try {
+							const response = await fetch(API_RECORDS, {
+								method: 'POST',
+								headers: { 'content-type': 'application/json' },
+								body: JSON.stringify({ action, id })
+							});
+							const body = await response.json();
+							if (response.ok === false) {
+								setMessage('记录操作失败：' + String(body.error ?? response.status));
+								return;
+							}
+							if (Array.isArray(body.records)) setRecords(body.records);
+							if (action === 'undo') setMessage('已撤销，文件一并删除');
+						} catch (failure) {
+							setMessage('记录操作失败：' + String((failure && failure.message) || failure));
+						}
+					};
+					return h(
 						'div',
-						{ style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } },
+						{ style: { display: 'flex', flexDirection: 'column', gap: 6, flex: '1 1 auto', minHeight: 120, borderTop: '1px solid rgba(127,127,127,.2)', paddingTop: 6 } },
 						h(
 							'div',
 							{ style: styles.row },
-							h('span', { style: styles.hint }, '筛选'),
+							h('span', { style: { fontSize: 12, fontWeight: 600, opacity: 0.8 } }, 'conclude 记录（' + list.length + '）'),
 							h(
-								'select',
-								{
-									style: { ...styles.input, flex: '0 0 auto', background: palette.field, color: palette.text },
-									value: sessionFilter,
-									onChange: (event) => setSessionFilter(event.target.value)
-								},
-								[['hide', '隐藏已归档'], ['all', '全部'], ['only', '仅已归档']].map(([value, label]) =>
-									h('option', { key: value, value, style: { background: palette.option, color: palette.optionText } }, label)
-								)
-							)
+								'label',
+								{ style: { ...styles.hint, display: 'flex', alignItems: 'center', gap: 4 } },
+								h('input', { type: 'checkbox', checked: showArchivedRecords, onChange: () => setShowArchivedRecords((value) => value !== true) }),
+								'含已归档'
+							),
+							h('span', { style: { flex: '1 1 auto' } })
 						),
-						sessionRows.length === 0
-							? h('span', { style: styles.hint }, '没有可显示的会话')
-							: sessionRows.map((row) =>
-									h(
-										'div',
-										{ key: row.id, style: { ...styles.card, opacity: row.archived ? 0.55 : 1 } },
+						h(
+							'div',
+							{ style: { display: 'flex', flexDirection: 'column', gap: 4, flex: '1 1 auto', minHeight: 80, overflowY: 'auto' } },
+							list.length === 0
+								? h('div', { style: { ...styles.hint, padding: '6px 2px' } }, '还没有记录（这条历史存在宿主侧，重启也保留）')
+								: list.map((row) =>
 										h(
 											'div',
-											{ style: styles.row },
-											h('button', { type: 'button', style: { ...styles.link, fontSize: 14 }, title: row.favorite ? '取消收藏' : '收藏', onClick: () => flagSession('favorite', row.id, row.favorite !== true) }, row.favorite ? '★' : '☆'),
-											h('span', { style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 } , title: row.title }, row.title),
-											row.concluded ? h('span', { style: { ...styles.hint, color: 'rgba(120,200,120,.95)' } }, '已整理') : null
-										),
-										h(
-											'div',
-											{ style: { display: 'flex', gap: 8, alignItems: 'center' } },
-											h('span', { style: styles.hint }, row.mtime === null ? '' : formatTime(Date.parse(row.mtime))),
-											h('span', { style: { flex: '1 1 auto' } }),
-											h('button', { type: 'button', style: styles.link, onClick: () => setSessionFile(row.path) }, '查看'),
-											h('button', { type: 'button', style: styles.link, onClick: () => flagSession('archive', row.id, row.archived !== true) }, row.archived ? '恢复' : '归档')
+											{ key: row.id, style: { ...styles.card, opacity: row.archived ? 0.55 : 0.9 } },
+											h(
+												'div',
+												{ style: styles.row },
+												h('span', { style: { fontSize: 12, fontWeight: 600 } }, row.title === '' ? '(无标题)' : row.title),
+												h('span', { style: { flex: '1 1 auto' } }),
+												row.archived ? h('span', { style: styles.hint }, '已归档') : null
+											),
+											h(
+												'div',
+												{ style: styles.hint },
+												(row.at === null || row.at === undefined ? '' : formatTime(Date.parse(row.at)) + ' · ') +
+													(row.sessionTitle === '' ? String(row.sessionId ?? '').slice(0, 8) : row.sessionTitle) +
+													' · ' +
+													(row.mode === 'split' ? '分开' : '合并') +
+													' Q' +
+													(row.ids ?? []).join(' ') +
+													(row.status === 'failed' ? ' · 失败' : '')
+											),
+											h(
+												'div',
+												{ style: { ...styles.hint, wordBreak: 'break-all' } },
+												(row.files ?? []).map((file) => baseName(file)).join('、') || '（无文件）'
+											),
+											h(
+												'div',
+												{ style: { display: 'flex', gap: 10, justifyContent: 'flex-end' } },
+												h('button', { type: 'button', style: styles.link, onClick: () => act(row.archived ? 'unarchive' : 'archive', row.id) }, row.archived ? '恢复' : '归档'),
+												h('button', { type: 'button', style: styles.link, onClick: () => act('undo', row.id) }, '撤销')
+											)
 										)
 									)
-								)
-					)
-					)
+						)
+					);
+				})()
 					: null,
+				error === '' ? null : h('div', { style: { color: 'salmon', fontSize: 12 } }, error),
+				message === '' ? null : h('div', { style: { fontSize: 12, color: 'rgba(255,196,0,.95)', padding: '2px 2px 0' } }, message),
+
 				showSettings
 					? h(
 							'div',
@@ -1893,84 +1923,7 @@ window.__ModuleLoader__.load({
 											: h('div', { style: { ...styles.hint, wordBreak: 'break-all' } }, (item.files ?? []).join(' / '))
 									)
 								)
-						),				(() => {
-					const list = records;
-					const act = async (action, id) => {
-						try {
-							const response = await fetch(API_RECORDS, {
-								method: 'POST',
-								headers: { 'content-type': 'application/json' },
-								body: JSON.stringify({ action, id })
-							});
-							const body = await response.json();
-							if (response.ok === false) {
-								setMessage('记录操作失败：' + String(body.error ?? response.status));
-								return;
-							}
-							if (Array.isArray(body.records)) setRecords(body.records);
-							if (action === 'undo') setMessage('已撤销，文件一并删除');
-						} catch (failure) {
-							setMessage('记录操作失败：' + String((failure && failure.message) || failure));
-						}
-					};
-					return h(
-						'div',
-						{ style: { display: 'flex', flexDirection: 'column', gap: 6, flex: '1 1 auto', minHeight: 120, borderTop: '1px solid rgba(127,127,127,.2)', paddingTop: 6 } },
-						h(
-							'div',
-							{ style: styles.row },
-							h('span', { style: { fontSize: 12, fontWeight: 600, opacity: 0.8 } }, 'conclude 记录（' + list.length + '）'),
-							h(
-								'label',
-								{ style: { ...styles.hint, display: 'flex', alignItems: 'center', gap: 4 } },
-								h('input', { type: 'checkbox', checked: showArchivedRecords, onChange: () => setShowArchivedRecords((value) => value !== true) }),
-								'含已归档'
-							),
-							h('span', { style: { flex: '1 1 auto' } })
 						),
-						h(
-							'div',
-							{ style: { display: 'flex', flexDirection: 'column', gap: 4, flex: '1 1 auto', minHeight: 80, overflowY: 'auto' } },
-							list.length === 0
-								? h('div', { style: { ...styles.hint, padding: '6px 2px' } }, '还没有记录（这条历史存在宿主侧，重启也保留）')
-								: list.map((row) =>
-										h(
-											'div',
-											{ key: row.id, style: { ...styles.card, opacity: row.archived ? 0.55 : 0.9 } },
-											h(
-												'div',
-												{ style: styles.row },
-												h('span', { style: { fontSize: 12, fontWeight: 600 } }, row.title === '' ? '(无标题)' : row.title),
-												h('span', { style: { flex: '1 1 auto' } }),
-												row.archived ? h('span', { style: styles.hint }, '已归档') : null
-											),
-											h(
-												'div',
-												{ style: styles.hint },
-												(row.at === null || row.at === undefined ? '' : formatTime(Date.parse(row.at)) + ' · ') +
-													(row.sessionTitle === '' ? String(row.sessionId ?? '').slice(0, 8) : row.sessionTitle) +
-													' · ' +
-													(row.mode === 'split' ? '分开' : '合并') +
-													' Q' +
-													(row.ids ?? []).join(' ') +
-													(row.status === 'failed' ? ' · 失败' : '')
-											),
-											h(
-												'div',
-												{ style: { ...styles.hint, wordBreak: 'break-all' } },
-												(row.files ?? []).map((file) => baseName(file)).join('、') || '（无文件）'
-											),
-											h(
-												'div',
-												{ style: { display: 'flex', gap: 10, justifyContent: 'flex-end' } },
-												h('button', { type: 'button', style: styles.link, onClick: () => act(row.archived ? 'unarchive' : 'archive', row.id) }, row.archived ? '恢复' : '归档'),
-												h('button', { type: 'button', style: styles.link, onClick: () => act('undo', row.id) }, '撤销')
-											)
-										)
-									)
-						)
-					);
-				})()
 			);
 		}
 

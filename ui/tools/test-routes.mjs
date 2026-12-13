@@ -267,6 +267,14 @@ assert.equal(starred.sessions[0].favorite, true, '收藏后置顶且带标记');
 await handleSessions(new Request('http://x/api/summary-bridge/sessions', { method: 'POST', body: JSON.stringify({ action: 'archive', id: row.id, value: true }) }), { root: sessionsRoot, recordsFile, prefsFile });
 const hiddenRows = await (await handleSessions(new Request('http://x/api/summary-bridge/sessions?filter=hide'), { root: sessionsRoot, recordsFile, prefsFile })).json();
 assert.equal(hiddenRows.sessions.some((item) => item.id === row.id), false, '归档会话在默认视图隐藏');
+// 记录 id 必须跨进程唯一：否则重启后 task-1 会被新记录覆盖
+const beforeRun = readRecords(recordsFile).length;
+await handleRun(ctx, new Request('http://x/api/summary-bridge/run', { method: 'POST', body: JSON.stringify({ ids: [1], mode: 'merge', dir: join(root, 'out-again') }) }), { root: sessionsRoot });
+await new Promise((resolve) => setTimeout(resolve, 400));
+const afterRun = readRecords(recordsFile);
+assert.ok(afterRun.length > beforeRun, '新跑一次要多一条记录');
+const ids = afterRun.map((item) => item.id);
+assert.equal(new Set(ids).size, ids.length, '记录 id 不能重复');
 console.log('记录/会话 ok: 撤销删文件 + 归档筛选 + 收藏置顶');
 
 // 收藏第二问（seq 3），再看 /questions 有没有带上标记

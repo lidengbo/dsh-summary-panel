@@ -445,6 +445,8 @@ export async function handleRun(ctx, request, options = {}) {
 	}
 	const recordsFile = options.recordsFile ?? recordsPath();
 	const id = 'task-' + String(++taskSeq);
+	// History id: must stay unique across Harness restarts, where taskSeq resets.
+	const recordId = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
 	const record = {
 		id,
 		ids,
@@ -488,7 +490,7 @@ export async function handleRun(ctx, request, options = {}) {
 				record.error = result.error;
 				record.progress = 100;
 				try {
-					addRecord(recordsFile, { id: record.id, at: new Date().toISOString(), title: record.title ?? '', sessionId, sessionTitle, ids, seqs: pickedSeqs, mode, dir, model: record.model, files: [], warnings: [], status: 'failed', error: result.error });
+					addRecord(recordsFile, { id: recordId, at: new Date().toISOString(), title: record.title ?? '', sessionId, sessionTitle, ids, seqs: pickedSeqs, mode, dir, model: record.model, files: [], warnings: [], status: 'failed', error: result.error });
 				} catch {
 					// History write must not mask the failure itself.
 				}
@@ -501,7 +503,7 @@ export async function handleRun(ctx, request, options = {}) {
 			record.warnings = result.warnings ?? [];
 			try {
 				addRecord(recordsFile, {
-					id: record.id,
+					id: recordId,
 					at: new Date().toISOString(),
 					title: result.title ?? '',
 					sessionId,
