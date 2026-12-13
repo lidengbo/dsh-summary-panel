@@ -34,7 +34,11 @@ export function toApiMessages(messages) {
 			: Array.isArray(content)
 				? content.filter((part) => part?.type === 'text').map((part) => part.text).join('\n')
 				: '';
-		return { role: message?.role ?? 'user', content: text };
+		const images = Array.isArray(content)
+			? content.filter((part) => part?.type === 'image' && typeof part.imageUrl === 'string').map((part) => ({ type: 'image_url', image_url: { url: part.imageUrl } }))
+			: [];
+		if (images.length === 0) return { role: message?.role ?? 'user', content: text };
+		return { role: message?.role ?? 'user', content: [{ type: 'text', text }, ...images] };
 	});
 }
 

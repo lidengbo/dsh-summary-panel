@@ -31,6 +31,8 @@ window.__ModuleLoader__.load({
 		const API_UNDO = '/api/summary-bridge/undo';
 		const API_PROVIDERS = '/api/summary-bridge/providers';
 		const API_PROVIDER_MODELS = '/api/summary-bridge/provider-models';
+		const API_RECORDS = '/api/summary-bridge/records';
+		const API_SESSIONS = '/api/summary-bridge/sessions';
 
 		const state = {
 			inputs: new Map(),
@@ -523,6 +525,12 @@ window.__ModuleLoader__.load({
 			const [promptPreset, setPromptPreset] = React.useState('default');
 			const [customPrompt, setCustomPrompt] = React.useState('');
 			const [customPresets, setCustomPresets] = React.useState([]);
+			const [instructions, setInstructions] = React.useState('');
+			const [vision, setVision] = React.useState(false);
+			const [records, setRecords] = React.useState([]);
+			const [showArchivedRecords, setShowArchivedRecords] = React.useState(false);
+			const [sessionRows, setSessionRows] = React.useState([]);
+			const [sessionFilter, setSessionFilter] = React.useState('hide');
 			const [draftName, setDraftName] = React.useState('');
 			const [draftScenario, setDraftScenario] = React.useState('');
 			const [draftBody, setDraftBody] = React.useState('');
@@ -556,6 +564,8 @@ window.__ModuleLoader__.load({
 			const [source, setSource] = React.useState('');
 			const [message, setMessage] = React.useState('');
 			const mounted = React.useRef(true);
+			// Declared before `refresh` so the button can call the puller defined later.
+			const pullHostRef = React.useRef(null);
 
 			React.useEffect(() => {
 				mounted.current = true;
@@ -566,6 +576,7 @@ window.__ModuleLoader__.load({
 
 			const refresh = React.useCallback(async () => {
 				setLoading(true);
+				if (typeof pullHostRef.current === 'function') void pullHostRef.current();
 				setError('');
 				try {
 					const query = sessionFile !== '' ? '?input=' + encodeURIComponent(sessionFile) : sessionId === '' ? '' : '?session=' + encodeURIComponent(sessionId);
@@ -585,6 +596,41 @@ window.__ModuleLoader__.load({
 				} finally {
 					if (mounted.current) setLoading(false);
 				}
+			}, [sessionFile, sessionId]);
+
+			/**
+			 * Keep the list current without the user clicking 刷新.
+			 *
+			 * Only replaces state when the shape actually changed, so an open
+			 * 详情 panel or a selection is not thrown away every few seconds.
+			 */
+			React.useEffect(() => {
+				let cancelled = false;
+				let lastKey = '';
+				const poll = async () => {
+					const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+					if (cancelled || hidden) return;
+					try {
+						const query = sessionFile !== '' ? '?input=' + encodeURIComponent(sessionFile) : sessionId === '' ? '' : '?session=' + encodeURIComponent(sessionId);
+						const response = await fetch(API + query, { headers: { accept: 'application/json' } });
+						const body = await response.json();
+						if (cancelled || Array.isArray(body.questions) === false) return;
+						const key = body.questions.length + '|' + (body.questions[body.questions.length - 1]?.seq ?? '') + '|' + body.questions.reduce((sum, item) => sum + item.answerChars, 0);
+						if (key === lastKey) return;
+						lastKey = key;
+						setQuestions(body.questions);
+						setSource(body.source ?? '');
+						setError('');
+					} catch {
+						// Keep the current list; the next tick retries.
+					}
+				};
+				const timer = setInterval(poll, 5000);
+				poll();
+				return () => {
+					cancelled = true;
+					clearInterval(timer);
+				};
 			}, [sessionFile, sessionId]);
 
 			/** The Session this panel belongs to, announced by the composer bridge. */
@@ -644,6 +690,32 @@ window.__ModuleLoader__.load({
 					cancelled = true;
 				};
 			}, [modelEpoch]);
+			/** Persistent conclude history + session index (both host-side). */
+			React.useEffect(() => {
+				let cancelled = false;
+				const load = async () => {
+					try {
+						const [recordResponse, sessionResponse] = await Promise.all([
+							fetch(API_RECORDS + (showArchivedRecords ? '?archived=1' : ''), { headers: { accept: 'application/json' } }),
+							fetch(API_SESSIONS + '?filter=' + sessionFilter, { headers: { accept: 'application/json' } })
+						]);
+						const recordBody = await recordResponse.json();
+						const sessionBody = await sessionResponse.json();
+						if (cancelled) return;
+						if (Array.isArray(recordBody.records)) setRecords(recordBody.records);
+						if (Array.isArray(sessionBody.sessions)) setSessionRows(sessionBody.sessions);
+					} catch {
+						// Keep whatever was loaded last time.
+					}
+				};
+				load();
+				const timer = setInterval(load, 8000);
+				return () => {
+					cancelled = true;
+					clearInterval(timer);
+				};
+			}, [showArchivedRecords, sessionFilter, modelEpoch]);
+
 			/** Preferences live on the host so they survive a port change. */
 			React.useEffect(() => {
 				let cancelled = false;
@@ -660,6 +732,7 @@ window.__ModuleLoader__.load({
 						if (['default', 'detail', 'brief', 'custom'].includes(body.promptPreset)) setPromptPreset(body.promptPreset);
 						if (typeof body.customPrompt === 'string') setCustomPrompt(body.customPrompt);
 					if (Array.isArray(body.customPresets)) setCustomPresets(body.customPresets);
+					if (typeof body.instructions === 'string') setInstructions(body.instructions);
 						if (body.formats !== null && typeof body.formats === 'object') {
 							setFormats({ docx: body.formats.docx === true, pdf: body.formats.pdf === true });
 						}
@@ -722,11 +795,11 @@ window.__ModuleLoader__.load({
 					fetch(API_SETTINGS, {
 						method: 'POST',
 						headers: { 'content-type': 'application/json' },
-						body: JSON.stringify({ dir, mode, modelPick, theme: themeMode, answerLimit, promptPreset, customPrompt, formats, customPresets })
+						body: JSON.stringify({ dir, mode, modelPick, theme: themeMode, answerLimit, promptPreset, customPrompt, instructions, formats, customPresets, vision })
 					}).catch(() => undefined);
 				}, 600);
 				return () => clearTimeout(timer);
-			}, [dir, mode, modelPick, themeMode, answerLimit, promptPreset, customPrompt, formats, customPresets]);
+			}, [dir, mode, modelPick, themeMode, answerLimit, promptPreset, customPrompt, instructions, formats, customPresets, vision]);
 
 			/**
 			 * Save or delete one panel-added provider.
@@ -749,6 +822,27 @@ window.__ModuleLoader__.load({
 					return '';
 				} catch (failure) {
 					return '请求失败：' + String((failure && failure.message) || failure);
+				}
+			};
+
+			/** Favourite / archive one session, then reload the list. */
+			const flagSession = async (action, id, value) => {
+				try {
+					const response = await fetch(API_SESSIONS, {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ action, id, value })
+					});
+					if (response.ok === false) {
+						const body = await response.json();
+						setMessage('会话操作失败：' + String(body.error ?? response.status));
+						return;
+					}
+					const refreshed = await fetch(API_SESSIONS + '?filter=' + sessionFilter, { headers: { accept: 'application/json' } });
+					const body = await refreshed.json();
+					if (Array.isArray(body.sessions)) setSessionRows(body.sessions);
+				} catch (failure) {
+					setMessage('会话操作失败：' + String((failure && failure.message) || failure));
 				}
 			};
 
@@ -853,6 +947,8 @@ window.__ModuleLoader__.load({
 							answerLimit,
 							promptPreset,
 							customPrompt,
+							instructions,
+							vision,
 							formats: [formats.docx === true ? 'docx' : '', formats.pdf === true ? 'pdf' : ''].filter((value) => value !== ''),
 							// "session" sends nothing: the host then reuses the model this
 							// conversation's last turn actually ran on.
@@ -927,27 +1023,37 @@ window.__ModuleLoader__.load({
 			}, [bg]);
 
 			/** Mirror host-side background tasks into the panel. */
+			/** Pull host task state once; used by 刷新 and by the polling loop. */
+			const pullHost = React.useCallback(async () => {
+				try {
+					const response = await fetch(API_TASKS, { headers: { accept: 'application/json' } });
+					const body = await response.json();
+					if (Array.isArray(body.tasks)) setBg(body.tasks);
+				} catch {
+					// Keep the previous snapshot.
+				}
+			}, []);
+			pullHostRef.current = pullHost;
 			const bgRunning = bg.some((item) => item.status === 'running');
 			React.useEffect(() => {
-				if (bgRunning === false && bg.length > 0) return undefined;
+				// Keep polling while anything the host is running, and never stop on a
+				// stale snapshot: the old guard froze the card at 运行中 after the
+				// first non-running poll.
+				if (bgRunning === false && tasks.some((task) => task.hostId !== undefined && task.status !== '已完成' && task.status !== '失败') === false && bg.length > 0) {
+					return undefined;
+				}
 				let cancelled = false;
 				const pull = async () => {
-					try {
-						const response = await fetch(API_TASKS, { headers: { accept: 'application/json' } });
-						const body = await response.json();
-						if (cancelled || Array.isArray(body.tasks) === false) return;
-						setBg(body.tasks);
-					} catch {
-						// Keep the previous snapshot.
-					}
+					if (cancelled) return;
+					await pullHost();
 				};
 				pull();
-				const timer = setInterval(pull, 2000);
+				const timer = setInterval(pull, 1500);
 				return () => {
 					cancelled = true;
 					clearInterval(timer);
 				};
-			}, [bgRunning, bg.length]);
+			}, [bgRunning, bg.length, tasks, pullHost]);
 			/** Poll the host for `已存：…` lines and retire finished task cards. */
 			const submittedCount = tasks.filter((task) => task.status === '已提交').length;
 			React.useEffect(() => {
@@ -1014,6 +1120,59 @@ window.__ModuleLoader__.load({
 				),
 				error === '' ? null : h('div', { style: { color: 'salmon', fontSize: 12 } }, error),
 				message === '' ? null : h('div', { style: { fontSize: 12, color: 'rgba(255,196,0,.95)', padding: '2px 2px 0' } }, message),
+				// 会话列表：收藏 / 归档 / 是否已整理，都在这里一眼看到。
+				h(
+					'details',
+					{ style: { border: '1px solid rgba(127,127,127,.2)', borderRadius: 8, padding: '6px 8px' } },
+					h(
+						'summary',
+						{ style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, opacity: 0.85 } },
+						'会话（' + sessionRows.length + (sessionFilter === 'only' ? ' 已归档' : '') + '）'
+					),
+					h(
+						'div',
+						{ style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } },
+						h(
+							'div',
+							{ style: styles.row },
+							h('span', { style: styles.hint }, '筛选'),
+							h(
+								'select',
+								{
+									style: { ...styles.input, flex: '0 0 auto', background: palette.field, color: palette.text },
+									value: sessionFilter,
+									onChange: (event) => setSessionFilter(event.target.value)
+								},
+								[['hide', '隐藏已归档'], ['all', '全部'], ['only', '仅已归档']].map(([value, label]) =>
+									h('option', { key: value, value, style: { background: palette.option, color: palette.optionText } }, label)
+								)
+							)
+						),
+						sessionRows.length === 0
+							? h('span', { style: styles.hint }, '没有可显示的会话')
+							: sessionRows.map((row) =>
+									h(
+										'div',
+										{ key: row.id, style: { ...styles.card, opacity: row.archived ? 0.55 : 1 } },
+										h(
+											'div',
+											{ style: styles.row },
+											h('button', { type: 'button', style: { ...styles.link, fontSize: 14 }, title: row.favorite ? '取消收藏' : '收藏', onClick: () => flagSession('favorite', row.id, row.favorite !== true) }, row.favorite ? '★' : '☆'),
+											h('span', { style: { flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 } , title: row.title }, row.title),
+											row.concluded ? h('span', { style: { ...styles.hint, color: 'rgba(120,200,120,.95)' } }, '已整理') : null
+										),
+										h(
+											'div',
+											{ style: { display: 'flex', gap: 8, alignItems: 'center' } },
+											h('span', { style: styles.hint }, row.mtime === null ? '' : formatTime(Date.parse(row.mtime))),
+											h('span', { style: { flex: '1 1 auto' } }),
+											h('button', { type: 'button', style: styles.link, onClick: () => setSessionFile(row.path) }, '查看'),
+											h('button', { type: 'button', style: styles.link, onClick: () => flagSession('archive', row.id, row.archived !== true) }, row.archived ? '恢复' : '归档')
+										)
+									)
+								)
+					)
+				),
 				showSettings
 					? h(
 							'div',
@@ -1142,7 +1301,19 @@ window.__ModuleLoader__.load({
 							h(
 								'div',
 								{ style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-								h('span', { style: styles.hint }, '导出格式（Markdown 总会写）'),
+								// 图片交给模型：需要视觉模型，且会读附件二进制。
+							h(
+								'div',
+								{ style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+								h('span', { style: styles.hint }, '图片'),
+								h(
+									'label',
+									{ style: { display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 } },
+									h('input', { type: 'checkbox', checked: vision, onChange: () => setVision((value) => value !== true) }),
+									'把图片内容发给模型（需视觉模型；不勾则只用图名/回答推断）'
+								)
+							),
+							h('span', { style: styles.hint }, '导出格式（Markdown 总会写）'),
 								h(
 									'div',
 									{ style: { display: 'flex', gap: 14, alignItems: 'center' } },
@@ -1393,6 +1564,7 @@ window.__ModuleLoader__.load({
 										{ style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'nowrap', minWidth: 0 } },
 										h('input', { type: 'checkbox', checked: selected.has(item.no), onChange: () => toggle(item.no), style: { flex: '0 0 auto' } }),
 										h('span', { style: styles.no }, 'Q' + item.no),
+										(item.images ?? 0) > 0 ? h('span', { style: { ...styles.hint, flex: '0 0 auto' }, title: (item.imageNames ?? []).join('、') }, '图' + item.images) : null,
 										h(
 											'span',
 											{ style: { ...styles.question, flex: '1 1 auto', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } },
@@ -1444,7 +1616,17 @@ window.__ModuleLoader__.load({
 														item.answeredAt
 															? formatTime(item.answeredAt) + ' · ' + item.answerChars + ' 字'
 															: '未回答'
-													)
+													),
+													(item.images ?? 0) === 0 ? null : h('span', { style: styles.metaLabel }, '图片'),
+													(item.images ?? 0) === 0
+														? null
+														: h(
+																'span',
+																{ style: styles.metaValue, title: (item.imageNames ?? []).join('、') },
+																(item.imageNames ?? []).length === 0
+																	? item.images + ' 张（无文件名）'
+																	: (item.imageNames ?? []).join('、')
+															)
 												),
 												h(
 													'div',
@@ -1556,6 +1738,19 @@ window.__ModuleLoader__.load({
 					h('label', { style: { flex: '0 0 auto' } }, h('input', { type: 'radio', checked: mode === 'merge', onChange: () => setMode('merge') }), ' 合并成一篇'),
 					h('label', { style: { flex: '0 0 auto' } }, h('input', { type: 'radio', checked: mode === 'split', onChange: () => setMode('split') }), ' 分开成多篇')
 				),
+				// 本次整理的特殊要求：一句话就能约束产出的 Markdown，不必进设置建预设。
+				h(
+					'div',
+					{ style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+					h('span', { style: styles.hint }, '本次要求（可选，会写进提示词）'),
+					h('textarea', {
+						rows: instructions === '' ? 1 : 3,
+						style: { ...styles.input, flex: '0 0 auto', resize: 'vertical', fontSize: 12, background: palette.field, color: palette.text },
+						placeholder: '例如：只保留结论和数字，不要代码；每节不超过 3 行；表格改成列表',
+						value: instructions,
+						onChange: (event) => setInstructions(event.target.value.slice(0, 2000))
+					})
+				),
 				h(
 					'div',
 					{ style: styles.row },
@@ -1627,7 +1822,10 @@ window.__ModuleLoader__.load({
 											h('span', { style: { flex: '1 1 auto' } }),
 											h('span', { style: styles.hint }, item.status + ' · ' + item.progress + '%'),
 											item.model === undefined ? null : h('span', { style: styles.hint }, item.model === 'raw-export' ? '原文导出' : item.model),
-											item.message === undefined ? null : h('span', { style: styles.hint }, item.message)
+											item.message === undefined ? null : h('span', { style: styles.hint }, item.message),
+										(item.warnings ?? []).length === 0
+											? null
+											: h('div', { style: { ...styles.hint, color: 'rgba(255,196,0,.95)' } }, (item.warnings ?? []).join('；'))
 										),
 										(item.files ?? []).length === 0
 											? item.error === undefined
@@ -1637,63 +1835,83 @@ window.__ModuleLoader__.load({
 									)
 								)
 						),				(() => {
-					const done = tasks.filter((task) => task.status === '已完成').slice().reverse();
+					const list = records;
+					const act = async (action, id) => {
+						try {
+							const response = await fetch(API_RECORDS, {
+								method: 'POST',
+								headers: { 'content-type': 'application/json' },
+								body: JSON.stringify({ action, id })
+							});
+							const body = await response.json();
+							if (response.ok === false) {
+								setMessage('记录操作失败：' + String(body.error ?? response.status));
+								return;
+							}
+							if (Array.isArray(body.records)) setRecords(body.records);
+							if (action === 'undo') setMessage('已撤销，文件一并删除');
+						} catch (failure) {
+							setMessage('记录操作失败：' + String((failure && failure.message) || failure));
+						}
+					};
 					return h(
 						'div',
-						{ style: { display: 'flex', flexDirection: 'column', gap: 6, flex: '1 1 auto', minHeight: 140, borderTop: '1px solid rgba(127,127,127,.2)', paddingTop: 6 } },
+						{ style: { display: 'flex', flexDirection: 'column', gap: 6, flex: '1 1 auto', minHeight: 120, borderTop: '1px solid rgba(127,127,127,.2)', paddingTop: 6 } },
 						h(
 							'div',
 							{ style: styles.row },
-							h('span', { style: { fontSize: 12, fontWeight: 600, opacity: 0.8 } }, 'conclude 记录（' + done.length + '）'),
-							h('span', { style: { flex: '1 1 auto' } }),
-							done.length === 0
-								? null
-								: h(
-										'button',
-										{
-											type: 'button',
-											style: styles.link,
-											onClick: () => setTasks((previous) => previous.filter((task) => task.status !== '已完成'))
-										},
-										'清空'
-									)
+							h('span', { style: { fontSize: 12, fontWeight: 600, opacity: 0.8 } }, 'conclude 记录（' + list.length + '）'),
+							h(
+								'label',
+								{ style: { ...styles.hint, display: 'flex', alignItems: 'center', gap: 4 } },
+								h('input', { type: 'checkbox', checked: showArchivedRecords, onChange: () => setShowArchivedRecords((value) => value !== true) }),
+								'含已归档'
+							),
+							h('span', { style: { flex: '1 1 auto' } })
 						),
 						h(
 							'div',
-							{ style: { display: 'flex', flexDirection: 'column', gap: 4, flex: '1 1 auto', minHeight: 100, overflowY: 'auto' } },
-							done.length === 0
-								? h('div', { style: { ...styles.hint, padding: '6px 2px' } }, '还没有记录')
-								: done.map((task) =>
+							{ style: { display: 'flex', flexDirection: 'column', gap: 4, flex: '1 1 auto', minHeight: 80, overflowY: 'auto' } },
+							list.length === 0
+								? h('div', { style: { ...styles.hint, padding: '6px 2px' } }, '还没有记录（这条历史存在宿主侧，重启也保留）')
+								: list.map((row) =>
 										h(
 											'div',
-											{ key: task.id, style: { ...styles.card, opacity: 0.85 } },
+											{ key: row.id, style: { ...styles.card, opacity: row.archived ? 0.55 : 0.9 } },
 											h(
 												'div',
 												{ style: styles.row },
-												h('span', { style: styles.hint }, task.finishedAt ?? ''),
-												h('span', { style: styles.hint }, task.mode === 'merge' ? '合并' : '分开'),
-												h('span', { style: styles.hint }, 'Q' + task.ids.join(' ')),
+												h('span', { style: { fontSize: 12, fontWeight: 600 } }, row.title === '' ? '(无标题)' : row.title),
 												h('span', { style: { flex: '1 1 auto' } }),
-												h('span', { style: styles.hint }, task.savedChars === undefined ? '' : task.savedChars + ' 字')
+												row.archived ? h('span', { style: styles.hint }, '已归档') : null
 											),
 											h(
 												'div',
-												{ style: { display: 'flex', gap: 6, alignItems: 'center' } },
-												h('div', { style: { ...styles.hint, wordBreak: 'break-all', flex: '1 1 auto' } }, (task.savedPath ?? '') + '　→　' + task.dir),
-												h(
-													'button',
-													{
-														type: 'button',
-														style: { ...styles.link, flex: '0 0 auto' },
-														onClick: () => revoke(task)
-													},
-													'撤销'
-												)
+												{ style: styles.hint },
+												(row.at === null || row.at === undefined ? '' : formatTime(Date.parse(row.at)) + ' · ') +
+													(row.sessionTitle === '' ? String(row.sessionId ?? '').slice(0, 8) : row.sessionTitle) +
+													' · ' +
+													(row.mode === 'split' ? '分开' : '合并') +
+													' Q' +
+													(row.ids ?? []).join(' ') +
+													(row.status === 'failed' ? ' · 失败' : '')
+											),
+											h(
+												'div',
+												{ style: { ...styles.hint, wordBreak: 'break-all' } },
+												(row.files ?? []).map((file) => baseName(file)).join('、') || '（无文件）'
+											),
+											h(
+												'div',
+												{ style: { display: 'flex', gap: 10, justifyContent: 'flex-end' } },
+												h('button', { type: 'button', style: styles.link, onClick: () => act(row.archived ? 'unarchive' : 'archive', row.id) }, row.archived ? '恢复' : '归档'),
+												h('button', { type: 'button', style: styles.link, onClick: () => act('undo', row.id) }, '撤销')
 											)
 										)
 									)
 						)
-					);				})()
+					);
+				})()
 			);
 		}
 

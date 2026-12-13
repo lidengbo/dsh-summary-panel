@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { extractQuestions } from './questions.mjs';
 import { markdownToDocx } from './export-docx.mjs';
 import { convertToPdf } from './office-pdf.mjs';
+import { imageChunks } from './attachments.mjs';
 import { deriveTitle, fileNameFor } from './render.mjs';
 
 /** System prompt: the writing rules the kernel skill states, condensed. */
@@ -93,12 +94,52 @@ export function chunkText(text, size = 4000) {
  */
 export function buildUserPrompt(questions, options = {}) {
 	const limit = options.answerLimit;
-	const parts = [`请把下面 ${questions.length} 组问答整理成一篇笔记。`, ''];
+	const instructions = typeof options.instructions === 'string' ? options.instructions.trim() : '';
+	const parts = [
+		`请把下面 ${questions.length} 组问答整理成一篇笔记。`,
+		'',
+		'**输出格式（必须遵守）**：',
+		'第一行单独写 `TITLE: <不超过 18 个字、让人一眼看懂这篇讲了什么的中文标题>`，',
+		'第二行空行，然后才是正文。标题不要复制第一句提问，要概括内容。',
+		''
+	];
+	if (instructions !== '') {
+		parts.push('**这次整理的特殊要求（优先于上面的风格）**：', instructions, '');
+	}
 	for (const item of questions) {
 		parts.push(`### Q${item.no}｜${item.question}`, '');
+		if ((item.images ?? 0) > 0) {
+			const names = (item.imageList ?? []).map((image) => {
+				const size = image.width !== null && image.height !== null ? ' ' + image.width + '×' + image.height : '';
+				return (image.name || image.mediaType || '图片') + size;
+			});
+			parts.push('（该提问附带 ' + item.images + ' 张图片：' + names.join('、') + '。图片本身不在文本里，请依据随后的回答判断图片内容，并在标题与该节开头用一句话说明这张图/这个界面是什么。）', '');
+		}
 		parts.push(item.answer.trim() === '' ? '（该问题在原会话中没有回答）' : clipAnswer(item.answer.trim(), limit), '');
 	}
 	return parts.join('\n');
+}
+
+/**
+ * Pull the `TITLE:` line the model is asked to emit, and hand back the body.
+ *
+ * Naming the note after the first question produced titles like
+ * "为什么这么做等2问" — a reader cannot tell what it is about. The model knows
+ * the content, so it names the note and we use that name for the H1 and file.
+ *
+ * @returns {{title:string|undefined, body:string}}
+ */
+export function splitTitle(text) {
+	const value = String(text ?? '');
+	const lines = value.split(/\r?\n/u);
+	for (let index = 0; index < Math.min(lines.length, 3); index += 1) {
+		const match = /^\s*(?:\*\*)?TITLE(?:\*\*)?\s*[:：]\s*(.+?)\s*$/iu.exec(lines[index]);
+		if (match === null) continue;
+		const title = match[1].replace(/^[*"'“”]+|[*"'“”]+$/gu, '').trim();
+		const body = lines.slice(index + 1).join('\n').replace(/^\s*\n/u, '');
+		return { title: title === '' ? undefined : title.slice(0, 40), body };
+	}
+	return { title: undefined, body: value };
 }
 
 /** Assemble the final file text from the model output. */
@@ -168,7 +209,11 @@ export async function runBackgroundTask(options) {
 	const customPrompt = typeof options.customPrompt === 'string' ? options.customPrompt : '';
 	const systemPrompt = typeof options.systemPrompt === 'string' ? options.systemPrompt : resolveSystemPrompt({ preset, custom: customPrompt });
 	const answerLimit = options.answerLimit;
+	const instructions = typeof options.instructions === 'string' ? options.instructions : '';
 	const formats = Array.isArray(options.formats) ? options.formats : [];
+	// Only when the chosen model accepts images; otherwise the metadata text is
+	// all the model gets (the default, and what 0.8.1 did).
+	const vision = options.vision === true;
 	const all = extractQuestions(events);
 	const byNo = new Map(all.map((item) => [item.no, item]));
 	const missing = ids.filter((no) => !byNo.has(no));
@@ -185,11 +230,12 @@ export async function runBackgroundTask(options) {
 		const written = [];
 		const warnings = [];
 		for (const item of picked) {
-			const single = await runSingle(item, llm, provider, model, { systemPrompt, answerLimit });
+			const single = await runSingle(item, llm, provider, model, { systemPrompt, answerLimit, instructions: options.instructions });
 			if (single.ok === false) return single;
-			const singleTitle = deriveTitle([item]);
+			const parsed = splitTitle(single.text);
+			const singleTitle = parsed.title ?? deriveTitle([item]);
 			const file = join(dir, fileNameFor(singleTitle, 1));
-			const note = assembleNote(singleTitle, single.text, source);
+			const note = assembleNote(singleTitle, parsed.body, source);
 			writeAtomic(file, note);
 			const exported = exportNote(file, note, singleTitle, formats);
 			written.push(...exported.files);
@@ -199,7 +245,7 @@ export async function runBackgroundTask(options) {
 		return { ok: true, title, files: written, warnings, mode };
 	}
 
-	const user = buildUserPrompt(picked, { answerLimit });
+	const user = buildUserPrompt(picked, { answerLimit, instructions });
 	onProgress?.(15, '已取到问答');
 
 	// No provider available: still deliver a file, labelled as a raw export.
@@ -211,6 +257,16 @@ export async function runBackgroundTask(options) {
 		onProgress?.(95, '已按原文导出');
 		return { ok: true, title, files: exported.files, warnings: exported.warnings, mode, degraded: true };
 	}
+	const imageContent = [];
+	const imageWarnings = [];
+	if (vision) {
+		for (const item of picked) {
+			if ((item.images ?? 0) === 0) continue;
+			const made = imageChunks(item.imageList ?? [], { root: options.attachmentsRoot });
+			imageContent.push(...made.chunks);
+			imageWarnings.push(...made.skipped.map((line) => 'Q' + item.no + ' ' + line));
+		}
+	}
 	const chunks = [];
 	try {
 		for await (const chunk of llm.stream({
@@ -218,7 +274,7 @@ export async function runBackgroundTask(options) {
 			model,
 			messages: [
 				{ role: 'system', content: [{ type: 'text', text: systemPrompt }] },
-				{ role: 'user', content: [{ type: 'text', text: user }] }
+				{ role: 'user', content: [{ type: 'text', text: user }, ...imageContent] }
 			]
 		})) {
 			if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') chunks.push(chunk.text);
@@ -231,12 +287,15 @@ export async function runBackgroundTask(options) {
 	}
 	onProgress?.(70, '已收到模型输出');
 
-	const file = join(dir, fileNameFor(title, picked.length));
-	const note = assembleNote(title, chunks.join(''), source);
+	const parsed = splitTitle(chunks.join(''));
+	const finalTitle = options.title ?? parsed.title ?? title;
+	const file = join(dir, fileNameFor(finalTitle, picked.length));
+	const note = assembleNote(finalTitle, parsed.body, source);
+	onProgress?.(88, '正在写入 Markdown');
 	writeAtomic(file, note);
-	const exported = exportNote(file, note, title, formats);
-	onProgress?.(95, '已写盘');
-	return { ok: true, title, files: exported.files, warnings: exported.warnings, mode };
+	const exported = exportNote(file, note, finalTitle, formats);
+	onProgress?.(98, '已写盘');
+	return { ok: true, title: finalTitle, files: exported.files, warnings: [...exported.warnings, ...imageWarnings], mode };
 }
 
 async function runSingle(item, llm, provider, model, options = {}) {
@@ -248,7 +307,7 @@ async function runSingle(item, llm, provider, model, options = {}) {
 			model,
 			messages: [
 				{ role: 'system', content: [{ type: 'text', text: systemPrompt }] },
-				{ role: 'user', content: [{ type: 'text', text: buildUserPrompt([item], { answerLimit: options.answerLimit }) }] }
+				{ role: 'user', content: [{ type: 'text', text: buildUserPrompt([item], { answerLimit: options.answerLimit, instructions: options.instructions }) }] }
 			]
 		})) {
 			if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') chunks.push(chunk.text);

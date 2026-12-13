@@ -242,4 +242,65 @@ const buffer = markdownToDocx('## 甲\n\n乙', { title: '丙' });
 assert.equal(buffer.subarray(0, 2).toString(), 'PK', 'DOCX 是 zip');
 const cli = findOfficeCli();
 assert.ok(cli === undefined || /office-cli\.mjs$/u.test(cli), 'office cli 探测结果要么没有，要么指向 CLI');
+
+// ---- TITLE line, 本次要求, image-only questions -----------------------------
+import { splitTitle, buildUserPrompt } from '../package/src/background.mjs';
+import { extractQuestions } from '../package/src/questions.mjs';
+
+const titled = splitTitle('TITLE: 运放滤波器实测取舍\n\n## 结论\n\n好。');
+assert.equal(titled.title, '运放滤波器实测取舍');
+assert.equal(titled.body.startsWith('## 结论'), true, 'TITLE 行要从正文里剔掉');
+assert.equal(splitTitle('**TITLE：** 加粗写法\n正文').title, '加粗写法', '容忍加粗与全角冒号');
+assert.equal(splitTitle('## 结论\n正文').title, undefined, '没有 TITLE 行就不猜');
+assert.equal(splitTitle('## 结论\n正文').body, '## 结论\n正文', '没有 TITLE 行时正文原样');
+
+const prompt = buildUserPrompt([{ no: 1, question: '问', answer: '答' }], { answerLimit: 0, instructions: '只保留结论' });
+assert.match(prompt, /TITLE:/u, '提示词要求模型先给标题');
+assert.match(prompt, /只保留结论/u, '本次要求写进了提示词');
+
+const imageOnly = extractQuestions([
+	{ type: 'user/message', seq: 1, time: 1, data: { source: { kind: 'user' }, content: [{ type: 'image', source: { type: 'base64' } }] } },
+	{ type: 'assistant/message', seq: 2, time: 2, data: { message: { content: [{ type: 'text', text: '看到了。' }] } } }
+]);
+assert.equal(imageOnly.length, 1, '只发图片的提问也要进列表');
+assert.equal(imageOnly[0].images, 1);
+assert.match(imageOnly[0].question, /图片/u, '给一个可读的占位文本');
+assert.equal(imageOnly[0].imageList.length, 1, '每张图都留一条元数据');
+assert.equal(imageOnly[0].imageList[0].name, '', '没有名字时留空而不是编造');
+const withMeta = extractQuestions([
+	{ type: 'user/message', seq: 1, time: 1, data: { source: { kind: 'user' }, content: [
+		{ type: 'text', text: '看这张图' },
+		{ type: 'image', attachment: { attachmentId: 'sha256:aa', mediaType: 'image/png', width: 900, height: 600, bytes: 1234, name: 'shot.png' } }
+	] } }
+]);
+assert.equal(withMeta[0].images, 1);
+assert.equal(withMeta[0].imageList[0].name, 'shot.png', '图片名要留下来');
+assert.equal(withMeta[0].imageList[0].width, 900, '尺寸要留下来');
+// ---- 附件 → 图片 chunk ------------------------------------------------------
+import { mkdirSync, writeFileSync as wf, rmSync as rm } from 'node:fs';
+import { attachmentPath, attachmentDataUrl, imageChunks } from '../package/src/attachments.mjs';
+
+const store = mkdtempSync(join(tmpdir(), 'sb-att-'));
+const hex = 'ab'.repeat(32);
+const target = join(store, 'ab', hex);
+mkdirSync(join(store, 'ab'), { recursive: true });
+wf(target, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+assert.equal(attachmentPath('sha256:' + hex, store), target, 'sha256:… 映射到 objects/<前两位>/<hex>');
+assert.equal(attachmentPath('nope', store), undefined, '非法 id 返回 undefined');
+const read = attachmentDataUrl('sha256:' + hex, { root: store, mediaType: 'image/png' });
+assert.equal(read.ok, true);
+assert.equal(read.dataUrl.startsWith('data:image/png;base64,'), true, 'data URL 前缀');
+assert.equal(Buffer.from(read.dataUrl.split(',')[1], 'base64').length, 4, '字节原样回读');
+const missing = attachmentDataUrl('sha256:' + 'cd'.repeat(32), { root: store });
+assert.equal(missing.ok, false, '不存在的附件要报错而不是空图');
+const built = imageChunks([
+	{ attachmentId: 'sha256:' + hex, name: 'a.png' },
+	{ attachmentId: 'sha256:' + 'ef'.repeat(32), name: 'b.png' }
+], { root: store, maxImages: 2 });
+assert.equal(built.chunks.length, 1, '只把读得到的图送出去');
+assert.equal(built.chunks[0].type, 'image');
+assert.equal(built.skipped.length, 1, '读不到的要记一条跳过原因');
+rm(store, { recursive: true, force: true });
+console.log('附件: 路径解析 + data URL + 跳过不可读 全部通过');
+console.log('TITLE / 本次要求 / 图片提问 全部通过');
 console.log('docx 导出: 结构 + 转义 + 粗体/代码 全部通过' + (cli === undefined ? '（本机无 LibreOffice，PDF 会被跳过）' : '（发现 LibreOffice：PDF 可用）'));

@@ -25,7 +25,8 @@ const WITH_FILE = {
 	question: '帮我生成一份实验材料',
 	answerChars: 4200,
 	answerPreview: '先算三个数…',
-	images: 0,
+	images: 2,
+	imageNames: ['clipboard-1.png', 'clipboard-2.png'],
 	seq: 12,
 	time: Date.now() - 3600_000,
 	answeredAt: Date.now() - 3000_000,
@@ -53,7 +54,9 @@ const routes = {
 	'/api/summary-bridge/settings': {},
 	'/api/summary-bridge/tasks': { tasks: [] },
 	'/api/summary-bridge/progress': { entries: [] },
-	'/api/summary-bridge/providers': { providers: [] }
+	'/api/summary-bridge/providers': { providers: [] },
+	'/api/summary-bridge/records': { records: [{ id: 'r1', at: new Date().toISOString(), title: '测试记录标题', sessionTitle: '某会话', sessionId: 's1', ids: [1], mode: 'merge', dir: 'D:\\notes', files: ['D:\\notes\\a.md'], warnings: [], status: 'done', archived: false }] },
+	'/api/summary-bridge/sessions': { sessions: [{ id: 's1', path: 'D:\\x\\session.v4.jsonl', title: '会话甲', mtime: new Date().toISOString(), concluded: true, favorite: true, archived: false }] }
 };
 
 const noop = () => {};
@@ -192,6 +195,13 @@ const nodes = (node, output = []) => {
 const clickable = (label) => nodes(tree).find((node) => typeof node.props?.onClick === 'function' && text(node).includes(label));
 
 assert.match(text(tree), /共 2 问/u, '问题列表没有渲染');
+// 持久记录 + 会话列表（收藏 / 归档 / 已整理）
+assert.match(text(tree), /conclude 记录（1）/u, '记录数来自宿主');
+assert.match(text(tree), /测试记录标题/u, '记录标题');
+assert.match(text(tree), /会话（1）/u, '会话列表');
+assert.match(text(tree), /已整理/u, '已整理标记');
+assert.ok(nodes(tree).some((node) => text(node) === '撤销'), '记录要有撤销');
+assert.ok(nodes(tree).some((node) => text(node) === '归档'), '会话要能归档');
 // The command preview is gone: no `/conclude` text and no copy button for it.
 assert.doesNotMatch(text(tree), /\/conclude/u, '不应再出现指令预览');
 assert.equal(nodes(tree).some((node) => node.props?.value !== undefined && String(node.props.value).includes('/conclude')), false, '不应再有指令文本框');
@@ -263,6 +273,8 @@ assert.match(q1Text, /32\.9 KB/u, '文件大小');
 assert.match(q1Text, /提问/u, '提问时间标签');
 assert.match(q1Text, /回答/u, '回答时间标签');
 // The summary is the answer's outline, not its prose.
+assert.match(q1Text, /图片/u, '详情要说明附了几张图');
+assert.match(q1Text, /clipboard-1\.png/u, '图名要露出来');
 assert.match(q1Text, /回答摘要（2 节）/u, '回答摘要列出标题数');
 assert.match(q1Text, /结论/u, '第一个一级标题');
 assert.match(q1Text, /三件事分清/u, '第二个一级标题');

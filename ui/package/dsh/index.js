@@ -21,6 +21,8 @@ import { extractSavedEntries, turnExtras, answerOutline } from '../src/progress.
 import { runBackgroundTask } from '../src/background.mjs';
 import { readProviders, writeProviders, normalizeProvider, publicProviders } from '../src/providers.mjs';
 import { createCustomLlm, fetchRemoteModels } from '../src/custom-llm.mjs';
+import { readRecords, addRecord, undoRecord, setArchived, publicRecords } from '../src/records.mjs';
+import { readPrefs, setFlag, listSessions, sessionIdFromPath } from '../src/sessions.mjs';
 
 export const name = 'summary-bridge-panel';
 
@@ -36,6 +38,8 @@ const ROUTE_RUN = '/api/summary-bridge/run';
 const ROUTE_UNDO = '/api/summary-bridge/undo';
 const ROUTE_PROVIDERS = '/api/summary-bridge/providers';
 const ROUTE_PROVIDER_MODELS = '/api/summary-bridge/provider-models';
+const ROUTE_RECORDS = '/api/summary-bridge/records';
+const ROUTE_SESSIONS = '/api/summary-bridge/sessions';
 
 /** Background tasks, process-local: a Harness restart forgets them. */
 const tasks = new Map();
@@ -61,6 +65,19 @@ export function settingsPath() {
 }
 
 /** Models the user added from the panel (OpenAI-compatible endpoints). */
+/** Conclude history: survives a Harness restart (the panel used to lose it). */
+export function recordsPath(env = process.env) {
+	// Tests point these at a temp dir so they never touch the real history.
+	if (typeof env.SUMMARY_BRIDGE_RECORDS === 'string' && env.SUMMARY_BRIDGE_RECORDS !== '') return env.SUMMARY_BRIDGE_RECORDS;
+	return join(homedir(), '.dsh-summary-panel', 'records.json');
+}
+
+/** Favourite / archived flags per session. */
+export function sessionsPrefsPath(env = process.env) {
+	if (typeof env.SUMMARY_BRIDGE_SESSIONS_PREFS === 'string' && env.SUMMARY_BRIDGE_SESSIONS_PREFS !== '') return env.SUMMARY_BRIDGE_SESSIONS_PREFS;
+	return join(homedir(), '.dsh-summary-panel', 'sessions.json');
+}
+
 export function providersPath() {
 	return join(homedir(), '.dsh-summary-panel', 'providers.json');
 }
@@ -157,6 +174,7 @@ export async function handleQuestions(request, options = {}) {
 				answerChars: item.answerChars,
 				answerPreview: item.answer.slice(0, 180),
 				images: item.images,
+				imageNames: (item.imageList ?? []).map((image) => image.name || image.mediaType || '图片'),
 				seq: item.seq,
 				time: typeof item.time === 'number' ? item.time : null,
 				answeredAt: typeof extras.answeredAt === 'number' ? extras.answeredAt : null,
@@ -370,6 +388,7 @@ export async function handleRun(ctx, request, options = {}) {
 	const answerLimit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : undefined;
 	const preset = ['default', 'detail', 'brief', 'custom'].includes(body.promptPreset) ? body.promptPreset : 'default';
 	const customPrompt = typeof body.customPrompt === 'string' ? body.customPrompt : '';
+	const instructions = typeof body.instructions === 'string' ? body.instructions.slice(0, 4000) : '';
 	const formats = Array.isArray(body.formats) ? body.formats.filter((value) => value === 'docx' || value === 'pdf') : [];
 
 	const root = options.root ?? sessionsRoot();
@@ -392,6 +411,14 @@ export async function handleRun(ctx, request, options = {}) {
 		if (typeof picked.model !== 'string' || picked.model === '') picked = { provider: custom.id, model: custom.models[0] };
 	}
 
+	const sessionId = typeof body.session === 'string' && body.session !== '' ? body.session : sessionIdFromPath(path);
+	let sessionTitle = '';
+	for (const event of events) {
+		if (event?.type !== 'session/title') continue;
+		const value = event?.data?.title ?? event?.data?.value ?? event?.data?.text;
+		if (typeof value === 'string' && value.trim() !== '') sessionTitle = value.trim();
+	}
+	const recordsFile = options.recordsFile ?? recordsPath();
 	const id = 'task-' + String(++taskSeq);
 	const record = {
 		id,
@@ -421,7 +448,10 @@ export async function handleRun(ctx, request, options = {}) {
 		answerLimit,
 		preset,
 		customPrompt,
+		instructions,
 		formats,
+		vision: body.vision === true,
+		attachmentsRoot: process.env.SUMMARY_BRIDGE_ATTACHMENTS ?? undefined,
 		onProgress: (progress, message) => {
 			record.progress = progress;
 			record.message = message;
@@ -432,6 +462,11 @@ export async function handleRun(ctx, request, options = {}) {
 				record.status = 'failed';
 				record.error = result.error;
 				record.progress = 100;
+				try {
+					addRecord(recordsFile, { id: record.id, at: new Date().toISOString(), title: record.title ?? '', sessionId, sessionTitle, ids, mode, dir, model: record.model, files: [], warnings: [], status: 'failed', error: result.error });
+				} catch {
+					// History write must not mask the failure itself.
+				}
 				return;
 			}
 			record.status = 'done';
@@ -439,6 +474,24 @@ export async function handleRun(ctx, request, options = {}) {
 			record.message = '已写盘';
 			record.files = result.files;
 			record.warnings = result.warnings ?? [];
+			try {
+				addRecord(recordsFile, {
+					id: record.id,
+					at: new Date().toISOString(),
+					title: result.title ?? '',
+					sessionId,
+					sessionTitle,
+					ids,
+					mode,
+					dir,
+					model: record.model,
+					files: record.files,
+					warnings: record.warnings,
+					status: 'done'
+				});
+			} catch {
+				// A history write must never fail the run itself.
+			}
 			record.title = result.title;
 			record.degraded = result.degraded === true;
 			record.savedAt = new Date().toISOString();
@@ -491,6 +544,70 @@ export async function handleUndo(request) {
 	}
 	return json({ deleted, failed });
 }
+
+/**
+ * Conclude history.
+ *
+ * GET  ?archived=1 → include archived rows
+ * POST {action:'undo'|'archive'|'unarchive', id}
+ */
+export async function handleRecords(request, options = {}) {
+	const file = options.recordsFile ?? recordsPath();
+	if (request.method === 'GET') {
+		const url = new URL(request.url);
+		return json({ records: publicRecords(readRecords(file), { includeArchived: url.searchParams.get('archived') === '1' }) });
+	}
+	let body;
+	try {
+		body = await request.json();
+	} catch {
+		return json({ error: 'bad-json' }, 400);
+	}
+	const id = typeof body?.id === 'string' ? body.id : '';
+	if (id === '') return json({ error: 'no-id' }, 400);
+	const action = body?.action;
+	if (action === 'undo') {
+		const result = undoRecord(file, id);
+		if (result.ok === false) return json({ error: result.error }, 404);
+		return json({ ok: true, removed: result.removed, records: publicRecords(readRecords(file)) });
+	}
+	if (action === 'archive' || action === 'unarchive') {
+		const result = setArchived(file, id, action === 'archive');
+		if (result.ok === false) return json({ error: result.error }, 404);
+		return json({ ok: true, records: publicRecords(readRecords(file)) });
+	}
+	return json({ error: 'unknown-action' }, 400);
+}
+
+/**
+ * Sessions, so the panel can favourite / archive / mark summarised ones.
+ *
+ * GET  ?filter=hide|all|only
+ * POST {action:'favorite'|'archive', id, value:true|false}
+ */
+export async function handleSessions(request, options = {}) {
+	const root = options.root ?? sessionsRoot();
+	const prefsFile = options.prefsFile ?? sessionsPrefsPath();
+	if (request.method === 'GET') {
+		const url = new URL(request.url);
+		const filter = ['hide', 'all', 'only'].includes(url.searchParams.get('filter')) ? url.searchParams.get('filter') : 'hide';
+		const records = readRecords(options.recordsFile ?? recordsPath());
+		return json({ sessions: listSessions({ root, records, prefs: readPrefs(prefsFile), filter }) });
+	}
+	let body;
+	try {
+		body = await request.json();
+	} catch {
+		return json({ error: 'bad-json' }, 400);
+	}
+	const id = typeof body?.id === 'string' ? body.id : '';
+	if (id === '') return json({ error: 'no-id' }, 400);
+	const kind = body?.action === 'favorite' ? 'favorites' : body?.action === 'archive' ? 'archived' : undefined;
+	if (kind === undefined) return json({ error: 'unknown-action' }, 400);
+	setFlag(prefsFile, kind, id, body?.value === true);
+	return json({ ok: true });
+}
+
 export function apply(ctx) {
 	let registered = 'ok';
 	try {
@@ -513,6 +630,8 @@ export function apply(ctx) {
 			fetch: (request) => handleProviders(request)
 		});
 		ctx.connection.fetch.register({ path: ROUTE_PROVIDER_MODELS, methods: ['POST'], requestBody: 'buffered', fetch: (request) => handleProviderModels(request) });
+		ctx.connection.fetch.register({ path: ROUTE_RECORDS, methods: ['GET', 'POST'], requestBody: 'buffered', fetch: (request) => handleRecords(request) });
+		ctx.connection.fetch.register({ path: ROUTE_SESSIONS, methods: ['GET', 'POST'], requestBody: 'buffered', fetch: (request) => handleSessions(request) });
 	} catch (error) {
 		registered = 'failed: ' + String((error && error.message) || error);
 	}
@@ -521,7 +640,7 @@ export function apply(ctx) {
 		if (process.env.SUMMARY_BRIDGE_TEST !== '1') {
 			appendFileSync(
 				join(homedir(), '.dsh-summary-panel.log'),
-				`[${new Date().toISOString()}] apply ${registered} routes=${[ROUTE, ROUTE_PROGRESS, ROUTE_TASKS, ROUTE_MODELS, ROUTE_SETTINGS, ROUTE_RUN, ROUTE_PROVIDERS, ROUTE_PROVIDER_MODELS].join(',')} root=${sessionsRoot()}\n`,
+				`[${new Date().toISOString()}] apply ${registered} routes=${[ROUTE, ROUTE_PROGRESS, ROUTE_TASKS, ROUTE_MODELS, ROUTE_SETTINGS, ROUTE_RUN, ROUTE_PROVIDERS, ROUTE_PROVIDER_MODELS, ROUTE_RECORDS, ROUTE_SESSIONS].join(',')} root=${sessionsRoot()}\n`,
 				'utf8'
 			);
 		}

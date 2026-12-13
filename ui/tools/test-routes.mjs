@@ -13,7 +13,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, readFileSync, exist
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 process.env.SUMMARY_BRIDGE_TEST = '1';
-import { apply, handleProviders, handleModels, handleRun } from '../package/dsh/index.js';
+import { apply, handleProviders, handleModels, handleRun, handleRecords, handleSessions } from '../package/dsh/index.js';
 
 const root = mkdtempSync(join(tmpdir(), 'sb-routes-'));
 const sessionDir = join(root, 'sessions', 'w', 's1');
@@ -31,6 +31,9 @@ const events = [
 ];
 writeFileSync(join(sessionDir, 'session.v4.jsonl'), events.map((e) => JSON.stringify(e)).join('\n') + '\n');
 process.env.SUMMARY_BRIDGE_SESSIONS = join(root, 'sessions');
+// Keep test runs out of the user's real history.
+process.env.SUMMARY_BRIDGE_RECORDS = join(root, 'records.json');
+process.env.SUMMARY_BRIDGE_SESSIONS_PREFS = join(root, 'sessions.json');
 
 const routes = new Map();
 const ctx = {
@@ -57,6 +60,8 @@ const expected = [
 	['/api/summary-bridge/run', 'POST'],
 	['/api/summary-bridge/providers', ['GET', 'POST']],
 	['/api/summary-bridge/provider-models', 'POST'],
+	['/api/summary-bridge/records', ['GET', 'POST']],
+	['/api/summary-bridge/sessions', ['GET', 'POST']],
 	['/api/summary-bridge/undo', 'POST']
 ];
 for (const [path, method] of expected) {
@@ -216,4 +221,50 @@ if (pdfName !== undefined) {
 	assert.ok(readFileSync(pdfName).length > 1000, 'PDF 不是空壳');
 }
 console.log('导出 ok: 截断 + brief 预设 + ' + exportTask.files.map((file) => file.split('.').pop()).join('/') + (exportTask.warnings.length === 0 ? '' : '（' + exportTask.warnings.length + ' 条 PDF 警告）'));
+
+// ---- persistent conclude records + session flags ---------------------------
+const { readRecords } = await import('../package/src/records.mjs');
+const recordsFile = join(root, 'records.json');
+const prefsFile = join(root, 'sessions.json');
+
+const history = await (await handleRecords(new Request('http://x/api/summary-bridge/records'), { recordsFile })).json();
+assert.ok(Array.isArray(history.records), '记录接口返回数组');
+assert.ok(history.records.length >= 2, '跑过的任务应当已被记进历史：' + history.records.length);
+const newestRecord = history.records[0];
+assert.equal(typeof newestRecord.title, 'string', '记录带标题');
+assert.equal(typeof newestRecord.sessionId, 'string', '记录带会话 id');
+assert.ok(Array.isArray(newestRecord.files) && newestRecord.files.length > 0, '记录带产出文件');
+
+// 撤销：连文件一起删
+const targetRecord = history.records.find((item) => item.status === 'done' && (item.files ?? []).some((file) => file.endsWith('.md')));
+assert.ok(targetRecord !== undefined, '找得到一条带 md 的记录');
+const mdPath = targetRecord.files.find((file) => file.endsWith('.md'));
+assert.equal(existsSync(mdPath), true, '撤销前文件在');
+const undone = await (await handleRecords(new Request('http://x/api/summary-bridge/records', { method: 'POST', body: JSON.stringify({ action: 'undo', id: targetRecord.id }) }), { recordsFile })).json();
+assert.equal(undone.ok, true, '撤销成功');
+assert.equal(existsSync(mdPath), false, '撤销要连文件一起删');
+assert.equal(undone.records.some((item) => item.id === targetRecord.id), false, '记录也随之消失');
+
+// 归档：默认列表隐藏，?archived=1 能取回
+const keep = (await (await handleRecords(new Request('http://x/api/summary-bridge/records'), { recordsFile })).json()).records[0];
+await handleRecords(new Request('http://x/api/summary-bridge/records', { method: 'POST', body: JSON.stringify({ action: 'archive', id: keep.id }) }), { recordsFile });
+const hidden = await (await handleRecords(new Request('http://x/api/summary-bridge/records'), { recordsFile })).json();
+assert.equal(hidden.records.some((item) => item.id === keep.id), false, '归档后默认不显示');
+const shown = await (await handleRecords(new Request('http://x/api/summary-bridge/records?archived=1'), { recordsFile })).json();
+assert.equal(shown.records.some((item) => item.id === keep.id), true, '显式要归档就能拿到');
+
+// 会话：收藏置顶、归档隐藏、已整理打标
+const sessions = await (await handleSessions(new Request('http://x/api/summary-bridge/sessions?filter=all'), { root: sessionsRoot, recordsFile, prefsFile })).json();
+assert.ok(sessions.sessions.length >= 1, '会话列表非空');
+const row = sessions.sessions[0];
+assert.equal(typeof row.title, 'string', '会话带标题');
+assert.equal(typeof row.concluded, 'boolean', '会话带已整理标记');
+await handleSessions(new Request('http://x/api/summary-bridge/sessions', { method: 'POST', body: JSON.stringify({ action: 'favorite', id: row.id, value: true }) }), { root: sessionsRoot, recordsFile, prefsFile });
+const starred = await (await handleSessions(new Request('http://x/api/summary-bridge/sessions?filter=all'), { root: sessionsRoot, recordsFile, prefsFile })).json();
+assert.equal(starred.sessions[0].favorite, true, '收藏后置顶且带标记');
+await handleSessions(new Request('http://x/api/summary-bridge/sessions', { method: 'POST', body: JSON.stringify({ action: 'archive', id: row.id, value: true }) }), { root: sessionsRoot, recordsFile, prefsFile });
+const hiddenRows = await (await handleSessions(new Request('http://x/api/summary-bridge/sessions?filter=hide'), { root: sessionsRoot, recordsFile, prefsFile })).json();
+assert.equal(hiddenRows.sessions.some((item) => item.id === row.id), false, '归档会话在默认视图隐藏');
+console.log('记录/会话 ok: 撤销删文件 + 归档筛选 + 收藏置顶');
+
 console.log('\n路由级集成测试通过');

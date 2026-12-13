@@ -31,13 +31,23 @@ const SYSTEM_BLOCK = /^\s*<(system-reminder|hindsight_pages|hindsight_page_refre
 function textOf(content) {
 	const parts = Array.isArray(content) ? content : [];
 	let text = '';
-	let images = 0;
+	const imageList = [];
 	for (const part of parts) {
 		if (part === null || typeof part !== 'object') continue;
 		if (part.type === 'text' && typeof part.text === 'string') text += part.text;
-		if (part.type === 'image') images += 1;
+		if (part.type === 'image') {
+			const meta = part.attachment ?? part.source ?? {};
+			imageList.push({
+				attachmentId: typeof meta.attachmentId === 'string' ? meta.attachmentId : '',
+				name: typeof meta.name === 'string' ? meta.name : '',
+				mediaType: typeof meta.mediaType === 'string' ? meta.mediaType : '',
+				width: typeof meta.width === 'number' ? meta.width : null,
+				height: typeof meta.height === 'number' ? meta.height : null,
+				bytes: typeof meta.bytes === 'number' ? meta.bytes : null
+			});
+		}
 	}
-	return { text, images };
+	return { text, images: imageList.length, imageList };
 }
 
 function isQueuedPrompt(event) {
@@ -52,15 +62,18 @@ export function userMessages(events) {
 		const kind = event?.data?.source?.kind;
 		if (kind !== undefined && INJECTED_SOURCE.has(kind)) continue;
 		if (kind !== undefined && kind.startsWith('plugin:')) continue;
-		const { text, images } = textOf(event?.data?.content);
+		const { text, images, imageList } = textOf(event?.data?.content);
 		const trimmed = text.trim();
-		if (trimmed === '') continue;
-		if (SYSTEM_BLOCK.test(trimmed)) continue;
+		// A screenshot with a one-line remark is still a question. Dropping it here
+		// made image-only turns vanish from the list entirely.
+		if (trimmed === '' && images === 0) continue;
+		if (trimmed !== '' && SYSTEM_BLOCK.test(trimmed)) continue;
 		output.push({
 			seq: event.seq,
 			time: event.time,
-			text: trimmed,
+			text: trimmed === '' ? '（图片提问，无文字）' : trimmed,
 			images,
+			imageList,
 			queued: isQueuedPrompt(event)
 		});
 	}
@@ -112,7 +125,8 @@ export function extractQuestions(events, options = {}) {
 			question: current.text,
 			answer,
 			answerChars: answer.length,
-			images: current.images
+			images: current.images,
+			imageList: current.imageList
 		});
 	}
 	return questions;

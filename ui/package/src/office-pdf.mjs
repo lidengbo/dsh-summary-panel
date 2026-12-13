@@ -39,7 +39,7 @@ export function convertToPdf(input, output, options = {}) {
 	const run = (options.spawn ?? spawnSync)(options.nodePath ?? process.execPath, [cli, 'convert', '--input', input, '--output', output], {
 		env,
 		encoding: 'utf8',
-		timeout: options.timeout ?? 120000,
+		timeout: options.timeout ?? 60000,
 		windowsHide: true
 	});
 	const stderr = typeof run?.stderr === 'string' ? run.stderr.trim() : '';
