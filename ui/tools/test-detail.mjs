@@ -197,14 +197,14 @@ const clickable = (label) => nodes(tree).find((node) => typeof node.props?.onCli
 const buttonByText = (label) => nodes(tree).find((node) => typeof node.props?.onClick === 'function' && text(node) === label);
 assert.match(text(tree), /共 2 问/u, '问题列表没有渲染');
 // 记录默认不占地方，点顶栏 conclude 才进入管理界面
-assert.doesNotMatch(text(tree), /conclude 记录/u, '默认不显示记录');
+assert.doesNotMatch(text(tree), /已整理的问答/u, '默认不显示记录');
 await buttonByText('conclude').props.onClick();
-assert.match(text(tree), /conclude 记录（1）/u, '点开 conclude 后显示记录');
+assert.match(text(tree), /已整理的问答（1）/u, '点开 conclude 后显示记录');
 assert.match(text(tree), /测试记录标题/u, '记录标题');
 assert.ok(nodes(tree).some((node) => text(node) === '撤销'), '记录要有撤销');
 assert.ok(nodes(tree).some((node) => text(node) === '归档'), '记录要能归档');
 await buttonByText('返回').props.onClick();
-assert.doesNotMatch(text(tree), /conclude 记录/u, '返回后收起记录');
+assert.doesNotMatch(text(tree), /已整理的问答/u, '返回后收起记录');
 assert.doesNotMatch(text(tree), /会话甲/u, '会话栏已移除');
 
 const detail1 = clickable('详情');

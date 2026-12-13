@@ -1,6 +1,6 @@
 {
   "name": "summary-bridge-panel",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "private": true,
   "description": "把当前会话的提问勾选出来，整理成 Markdown 笔记；支持多任务与 subagent 并行。",
   "license": "MIT",
