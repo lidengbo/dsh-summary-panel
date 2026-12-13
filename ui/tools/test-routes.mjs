@@ -34,6 +34,7 @@ process.env.SUMMARY_BRIDGE_SESSIONS = join(root, 'sessions');
 // Keep test runs out of the user's real history.
 process.env.SUMMARY_BRIDGE_RECORDS = join(root, 'records.json');
 process.env.SUMMARY_BRIDGE_SESSIONS_PREFS = join(root, 'sessions.json');
+process.env.SUMMARY_BRIDGE_MARKS = join(root, 'questions.json');
 
 const routes = new Map();
 const ctx = {
@@ -62,7 +63,8 @@ const expected = [
 	['/api/summary-bridge/provider-models', 'POST'],
 	['/api/summary-bridge/records', ['GET', 'POST']],
 	['/api/summary-bridge/sessions', ['GET', 'POST']],
-	['/api/summary-bridge/undo', 'POST']
+	['/api/summary-bridge/undo', 'POST'],
+	['/api/summary-bridge/marks', 'POST']
 ];
 for (const [path, method] of expected) {
 	assert.ok(routes.has(path), 'missing route: ' + path);
@@ -267,4 +269,18 @@ const hiddenRows = await (await handleSessions(new Request('http://x/api/summary
 assert.equal(hiddenRows.sessions.some((item) => item.id === row.id), false, '归档会话在默认视图隐藏');
 console.log('记录/会话 ok: 撤销删文件 + 归档筛选 + 收藏置顶');
 
+// 收藏第二问（seq 3），再看 /questions 有没有带上标记
+await routes.get('/api/summary-bridge/marks').fetch(new Request('http://x/api/summary-bridge/marks', {
+	method: 'POST',
+	body: JSON.stringify({ action: 'favorite', seq: 3, value: true })
+}));
+await routes.get('/api/summary-bridge/marks').fetch(new Request('http://x/api/summary-bridge/marks', {
+	method: 'POST',
+	body: JSON.stringify({ action: 'archive', seq: 3, value: true })
+}));
+const afterMarks = await get('/api/summary-bridge/questions');
+assert.equal(afterMarks.questions[1].favorite, true, '问答行带收藏标记');
+assert.equal(afterMarks.questions[1].archived, true, '问答行带归档标记');
+assert.equal(afterMarks.questions[0].concluded, true, '跑过 conclude 的那一问要标已整理');
+assert.equal(afterMarks.questions[1].concluded, false, '没跑过的不要标');
 console.log('\n路由级集成测试通过');

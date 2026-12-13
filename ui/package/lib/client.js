@@ -33,6 +33,7 @@ window.__ModuleLoader__.load({
 		const API_PROVIDER_MODELS = '/api/summary-bridge/provider-models';
 		const API_RECORDS = '/api/summary-bridge/records';
 		const API_SESSIONS = '/api/summary-bridge/sessions';
+		const API_MARKS = '/api/summary-bridge/marks';
 
 		const state = {
 			inputs: new Map(),
@@ -562,6 +563,7 @@ window.__ModuleLoader__.load({
 			const [sessionId, setSessionId] = React.useState('');
 			const [showSettings, setShowSettings] = React.useState(false);
 			const [showSessions, setShowSessions] = React.useState(false);
+			const [questionFilter, setQuestionFilter] = React.useState('all');
 			const [source, setSource] = React.useState('');
 			const [message, setMessage] = React.useState('');
 			const mounted = React.useRef(true);
@@ -826,6 +828,25 @@ window.__ModuleLoader__.load({
 				}
 			};
 
+			/** Favourite / archive one question, then reload the list. */
+			const markQuestion = async (action, seq, value) => {
+				try {
+					const response = await fetch(API_MARKS, {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: JSON.stringify({ action, seq, value, session: sessionId === '' ? undefined : sessionId, input: sessionFile === '' ? undefined : sessionFile })
+					});
+					if (response.ok === false) {
+						const body = await response.json();
+						setMessage('标记失败：' + String(body.error ?? response.status));
+						return;
+					}
+					await refresh();
+				} catch (failure) {
+					setMessage('标记失败：' + String((failure && failure.message) || failure));
+				}
+			};
+
 			/** Favourite / archive one session, then reload the list. */
 			const flagSession = async (action, id, value) => {
 				try {
@@ -857,6 +878,16 @@ window.__ModuleLoader__.load({
 			};
 
 			const ids = React.useMemo(() => [...selected].sort((left, right) => left - right), [selected]);
+
+			/** Filtered rows: 收藏 / 未整理 / 隐藏已归档. */
+			const visibleQuestions = React.useMemo(() => {
+				const list = Array.isArray(questions) ? questions : [];
+				if (questionFilter === 'favorite') return list.filter((item) => item.favorite === true);
+				if (questionFilter === 'todo') return list.filter((item) => item.concluded !== true);
+				if (questionFilter === 'archive') return list.filter((item) => item.archived === true);
+				if (questionFilter === 'hideArchive') return list.filter((item) => item.archived !== true);
+				return list;
+			}, [questions, questionFilter]);
 
 			/** Save the draft as a named preset, or update the selected one. */
 			/** Next free 「自定义方案N」 — the name field is optional. */
@@ -1553,9 +1584,26 @@ window.__ModuleLoader__.load({
 					: h(
 							'div',
 							{ style: styles.list },
-					questions.length === 0
-						? h('div', { style: { ...styles.hint, padding: 8 } }, loading ? '' : '没有解析到问题')
-						: questions.map((item) =>
+					h(
+						'div',
+						{ style: { display: 'flex', gap: 6, alignItems: 'center', padding: '0 2px 4px' } },
+						h('span', { style: styles.hint }, '筛选'),
+						h(
+							'select',
+							{
+								style: { ...styles.input, flex: '0 0 auto', padding: '2px 4px', fontSize: 11, background: palette.field, color: palette.text },
+								value: questionFilter,
+								onChange: (event) => setQuestionFilter(event.target.value)
+							},
+							[['all', '全部'], ['favorite', '只看收藏'], ['todo', '只看未整理'], ['hideArchive', '隐藏已归档'], ['archive', '只看已归档']].map(([value, label]) =>
+								h('option', { key: value, value, style: { background: palette.option, color: palette.optionText } }, label)
+							)
+						),
+						h('span', { style: styles.hint }, visibleQuestions.length + ' / ' + questions.length)
+					),
+					visibleQuestions.length === 0
+						? h('div', { style: { ...styles.hint, padding: 8 } }, loading ? '' : '没有符合筛选的问题')
+						: visibleQuestions.map((item) =>
 								h(
 									'div',
 									{ key: item.no, style: { ...styles.item, flexDirection: 'column', alignItems: 'stretch', gap: 2 } },
@@ -1569,6 +1617,17 @@ window.__ModuleLoader__.load({
 											'span',
 											{ style: { ...styles.question, flex: '1 1 auto', minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } },
 											item.question.replace(/\s+/gu, ' ')
+										),
+										item.concluded === true ? h('span', { style: { ...styles.hint, flex: '0 0 auto', color: 'rgba(120,200,120,.95)' }, title: '这问已经整理过' }, '已整理') : null,
+										h(
+											'button',
+											{ type: 'button', style: styles.link, title: item.favorite === true ? '取消收藏' : '收藏这一问', onClick: () => markQuestion('favorite', item.seq, item.favorite !== true) },
+											item.favorite === true ? '★' : '☆'
+										),
+										h(
+											'button',
+											{ type: 'button', style: styles.link, title: item.archived === true ? '取消归档' : '归档这一问', onClick: () => markQuestion('archive', item.seq, item.archived !== true) },
+											item.archived === true ? '恢复' : '归档'
 										),
 										h(
 											'button',

@@ -97,6 +97,7 @@ export function publicRecords(records, options = {}) {
 			sessionId: item.sessionId ?? null,
 			sessionTitle: item.sessionTitle ?? '',
 			ids: Array.isArray(item.ids) ? item.ids : [],
+			seqs: Array.isArray(item.seqs) ? item.seqs : [],
 			mode: item.mode ?? 'merge',
 			dir: item.dir ?? '',
 			model: item.model ?? '',

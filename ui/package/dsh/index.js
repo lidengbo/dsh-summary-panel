@@ -40,6 +40,7 @@ const ROUTE_PROVIDERS = '/api/summary-bridge/providers';
 const ROUTE_PROVIDER_MODELS = '/api/summary-bridge/provider-models';
 const ROUTE_RECORDS = '/api/summary-bridge/records';
 const ROUTE_SESSIONS = '/api/summary-bridge/sessions';
+const ROUTE_MARKS = '/api/summary-bridge/marks';
 
 /** Background tasks, process-local: a Harness restart forgets them. */
 const tasks = new Map();
@@ -72,7 +73,13 @@ export function recordsPath(env = process.env) {
 	return join(homedir(), '.dsh-summary-panel', 'records.json');
 }
 
-/** Favourite / archived flags per session. */
+/** Favourite / archived marks per question (key = "<sessionKey>:<seq>"). */
+export function marksPath(env = process.env) {
+	if (typeof env.SUMMARY_BRIDGE_MARKS === 'string' && env.SUMMARY_BRIDGE_MARKS !== '') return env.SUMMARY_BRIDGE_MARKS;
+	return join(homedir(), '.dsh-summary-panel', 'questions.json');
+}
+
+/** Favourite / archived marks per session. */
 export function sessionsPrefsPath(env = process.env) {
 	if (typeof env.SUMMARY_BRIDGE_SESSIONS_PREFS === 'string' && env.SUMMARY_BRIDGE_SESSIONS_PREFS !== '') return env.SUMMARY_BRIDGE_SESSIONS_PREFS;
 	return join(homedir(), '.dsh-summary-panel', 'sessions.json');
@@ -159,6 +166,17 @@ export async function handleQuestions(request, options = {}) {
 
 	const questions = extractQuestions(events);
 	const own = sessionModel(events);
+	// Per-question marks: favourite / archived live here, "already summarised"
+	// is derived from the conclude records (never stored twice).
+	const sessionKey = sessionIdFromPath(path);
+	const markFile = options.marksFile ?? marksPath();
+	const marks = readPrefs(markFile);
+	const concludedSeqs = new Set();
+	for (const record of readRecords(options.recordsFile ?? recordsPath())) {
+		const sameSession = record.sessionId === sessionKey || record.source === path || String(record.sessionId ?? '').includes(sessionKey);
+		if (!sameSession) continue;
+		for (const seq of Array.isArray(record.seqs) ? record.seqs : []) concludedSeqs.add(seq);
+	}
 	return json({
 		source: path,
 		sessionModel: own ?? null,
@@ -175,6 +193,9 @@ export async function handleQuestions(request, options = {}) {
 				answerPreview: item.answer.slice(0, 180),
 				images: item.images,
 				imageNames: (item.imageList ?? []).map((image) => image.name || image.mediaType || '图片'),
+				favorite: marks.favorites[sessionKey + ':' + item.seq] === true,
+				archived: marks.archived[sessionKey + ':' + item.seq] === true,
+				concluded: concludedSeqs.has(item.seq),
 				seq: item.seq,
 				time: typeof item.time === 'number' ? item.time : null,
 				answeredAt: typeof extras.answeredAt === 'number' ? extras.answeredAt : null,
@@ -397,6 +418,10 @@ export async function handleRun(ctx, request, options = {}) {
 	if (path === undefined) return json({ error: 'no-session-log', root }, 404);
 
 	const events = readSessionFile(path);
+	// Event seqs of the chosen questions: the stable key for "已整理".
+	const pickedSeqs = ids
+		.map((no) => extractQuestions(events).find((item) => item.no === no)?.seq)
+		.filter((seq) => typeof seq === 'number');
 	// A named custom preset ships its whole system prompt from the panel.
 	const systemPrompt = typeof body.systemPrompt === 'string' && body.systemPrompt.trim() !== '' ? body.systemPrompt : undefined;
 	const wanted = body.modelMode === 'custom' ? { provider: body.provider, model: body.model } : sessionModel(events);
@@ -463,7 +488,7 @@ export async function handleRun(ctx, request, options = {}) {
 				record.error = result.error;
 				record.progress = 100;
 				try {
-					addRecord(recordsFile, { id: record.id, at: new Date().toISOString(), title: record.title ?? '', sessionId, sessionTitle, ids, mode, dir, model: record.model, files: [], warnings: [], status: 'failed', error: result.error });
+					addRecord(recordsFile, { id: record.id, at: new Date().toISOString(), title: record.title ?? '', sessionId, sessionTitle, ids, seqs: pickedSeqs, mode, dir, model: record.model, files: [], warnings: [], status: 'failed', error: result.error });
 				} catch {
 					// History write must not mask the failure itself.
 				}
@@ -482,6 +507,7 @@ export async function handleRun(ctx, request, options = {}) {
 					sessionId,
 					sessionTitle,
 					ids,
+					seqs: pickedSeqs,
 					mode,
 					dir,
 					model: record.model,
@@ -608,6 +634,37 @@ export async function handleSessions(request, options = {}) {
 	return json({ ok: true });
 }
 
+
+/**
+ * Per-question marks.
+ *
+ * POST {action:'favorite'|'archive', value:true|false, seq, session?|input?}
+ * The key is "<sessionKey>:<seq>", so a mark follows the turn even if the list
+ * is renumbered after a new question arrives.
+ */
+export async function handleMarks(request, options = {}) {
+	const file = options.marksFile ?? marksPath();
+	let body;
+	try {
+		body = await request.json();
+	} catch {
+		return json({ error: 'bad-json' }, 400);
+	}
+	const seq = Number(body?.seq);
+	if (!Number.isFinite(seq)) return json({ error: 'no-seq' }, 400);
+	const kind = body?.action === 'favorite' ? 'favorites' : body?.action === 'archive' ? 'archived' : undefined;
+	if (kind === undefined) return json({ error: 'unknown-action' }, 400);
+	const root = options.root ?? sessionsRoot();
+	const path =
+		(typeof body?.input === 'string' && body.input !== '' ? body.input : undefined) ??
+		pathForSession(root, body?.session) ??
+		findSessionFiles(root)[0];
+	if (path === undefined) return json({ error: 'no-session-log' }, 404);
+	const key = sessionIdFromPath(path) + ':' + seq;
+	setFlag(file, kind, key, body?.value === true);
+	return json({ ok: true, key });
+}
+
 export function apply(ctx) {
 	let registered = 'ok';
 	try {
@@ -632,6 +689,7 @@ export function apply(ctx) {
 		ctx.connection.fetch.register({ path: ROUTE_PROVIDER_MODELS, methods: ['POST'], requestBody: 'buffered', fetch: (request) => handleProviderModels(request) });
 		ctx.connection.fetch.register({ path: ROUTE_RECORDS, methods: ['GET', 'POST'], requestBody: 'buffered', fetch: (request) => handleRecords(request) });
 		ctx.connection.fetch.register({ path: ROUTE_SESSIONS, methods: ['GET', 'POST'], requestBody: 'buffered', fetch: (request) => handleSessions(request) });
+		ctx.connection.fetch.register({ path: ROUTE_MARKS, methods: ['POST'], requestBody: 'buffered', fetch: (request) => handleMarks(request) });
 	} catch (error) {
 		registered = 'failed: ' + String((error && error.message) || error);
 	}
