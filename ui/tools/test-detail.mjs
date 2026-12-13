@@ -194,20 +194,27 @@ const nodes = (node, output = []) => {
 };
 const clickable = (label) => nodes(tree).find((node) => typeof node.props?.onClick === 'function' && text(node).includes(label));
 
+const buttonByText = (label) => nodes(tree).find((node) => typeof node.props?.onClick === 'function' && text(node) === label);
 assert.match(text(tree), /共 2 问/u, '问题列表没有渲染');
 // 持久记录 + 会话列表（收藏 / 归档 / 已整理）
 assert.match(text(tree), /conclude 记录（1）/u, '记录数来自宿主');
 assert.match(text(tree), /测试记录标题/u, '记录标题');
-assert.match(text(tree), /会话（1）/u, '会话列表');
+assert.ok(nodes(tree).some((node) => text(node) === '会话'), '顶栏要有会话按钮');
+await buttonByText('会话').props.onClick();
+assert.match(text(tree), /会话（1）/u, '会话面板要能打开');
+assert.match(text(tree), /会话甲/u, '会话标题');
 assert.match(text(tree), /已整理/u, '已整理标记');
+await buttonByText('返回').props.onClick();
+assert.doesNotMatch(text(tree), /会话甲/u, '返回后收起会话面板');
 assert.ok(nodes(tree).some((node) => text(node) === '撤销'), '记录要有撤销');
+await buttonByText('会话').props.onClick();
 assert.ok(nodes(tree).some((node) => text(node) === '归档'), '会话要能归档');
+await buttonByText('返回').props.onClick();
 // The command preview is gone: no `/conclude` text and no copy button for it.
 assert.doesNotMatch(text(tree), /\/conclude/u, '不应再出现指令预览');
 assert.equal(nodes(tree).some((node) => node.props?.value !== undefined && String(node.props.value).includes('/conclude')), false, '不应再有指令文本框');
 
 // ---- the panel no longer repeats what 设置 already owns ---------------------
-const buttonByText = (label) => nodes(tree).find((node) => typeof node.props?.onClick === 'function' && text(node) === label);
 assert.doesNotMatch(text(tree), /后台模型/u, '主面板不应再显示后台模型');
 assert.doesNotMatch(text(tree), /来源：/u, '来源行不应再占位');
 assert.match(text(tree), /整理方式（多选时生效）/u, '整理方式前面要有说明');

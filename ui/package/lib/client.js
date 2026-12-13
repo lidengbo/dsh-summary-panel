@@ -561,6 +561,7 @@ window.__ModuleLoader__.load({
 			const [sessionFile, setSessionFile] = React.useState('');
 			const [sessionId, setSessionId] = React.useState('');
 			const [showSettings, setShowSettings] = React.useState(false);
+			const [showSessions, setShowSessions] = React.useState(false);
 			const [source, setSource] = React.useState('');
 			const [message, setMessage] = React.useState('');
 			const mounted = React.useRef(true);
@@ -1111,24 +1112,22 @@ window.__ModuleLoader__.load({
 				{ style: { ...styles.root, background: palette.page, color: palette.text, colorScheme: dark ? 'dark' : 'light' }, 'data-summary-panel': '1' },
 				h(
 					'div',
-					{ style: { ...styles.row, flexWrap: 'nowrap', minWidth: 0 } },
+					{ style: { ...styles.row, flexWrap: 'nowrap', minWidth: 0, position: 'sticky', top: 0, zIndex: 2, background: palette.page, paddingBottom: 2 } },
 					h('strong', null, '总结'),
 					h('span', { style: styles.hint }, loading ? '读取中…' : '共 ' + questions.length + ' 问 · 已选 ' + selected.size),
 					h('span', { style: { flex: '1 1 auto' } }),
-					h('button', { type: 'button', style: styles.button, onClick: () => setShowSettings((value) => !value) }, showSettings ? '返回' : '设置'),
+					h('button', { type: 'button', style: styles.button, onClick: () => { setShowSessions((value) => !value); setShowSettings(false); } }, showSessions ? '返回' : '会话'),
+					h('button', { type: 'button', style: styles.button, onClick: () => { setShowSettings((value) => !value); setShowSessions(false); } }, showSettings ? '返回' : '设置'),
 					h('button', { type: 'button', style: styles.button, onClick: refresh }, '刷新')
 				),
 				error === '' ? null : h('div', { style: { color: 'salmon', fontSize: 12 } }, error),
 				message === '' ? null : h('div', { style: { fontSize: 12, color: 'rgba(255,196,0,.95)', padding: '2px 2px 0' } }, message),
-				// 会话列表：收藏 / 归档 / 是否已整理，都在这里一眼看到。
-				h(
-					'details',
-					{ style: { border: '1px solid rgba(127,127,127,.2)', borderRadius: 8, padding: '6px 8px' } },
-					h(
-						'summary',
-						{ style: { cursor: 'pointer', fontSize: 12, fontWeight: 600, opacity: 0.85 } },
-						'会话（' + sessionRows.length + (sessionFilter === 'only' ? ' 已归档' : '') + '）'
-					),
+				// 会话面板：收藏 / 归档 / 是否已整理。用顶栏按钮切换，避免被列表滚走。
+				showSessions
+					? h(
+					'div',
+					{ style: { border: '1px solid rgba(127,127,127,.2)', borderRadius: 8, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 6 } },
+					h('span', { style: { fontSize: 12, fontWeight: 600, opacity: 0.85 } }, '会话（' + sessionRows.length + (sessionFilter === 'only' ? ' 已归档' : '') + '）'),
 					h(
 						'div',
 						{ style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } },
@@ -1172,7 +1171,8 @@ window.__ModuleLoader__.load({
 									)
 								)
 					)
-				),
+					)
+					: null,
 				showSettings
 					? h(
 							'div',
