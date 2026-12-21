@@ -142,11 +142,38 @@ export function splitTitle(text) {
 	return { title: undefined, body: value };
 }
 
+/**
+ * Obsidian's Dataview plugin treats an inline code span that begins with "="
+ * (or "$=") as an inline query: ```= this.file.name```. Our notes contain
+ * code spans like ```<=``` or ```=``` when the answer compares operators, and
+ * Dataview renders those as "Error: -- PARSING FAILED" text.
+ *
+ * CommonMark strips one leading and trailing space from a code span when both
+ * are present, so padding the content keeps the rendered text identical while
+ * no longer starting with "=".
+ */
+export function escapeObsidianInline(markdown) {
+	const lines = String(markdown ?? '').split(/\r?\n/u);
+	let fenced = false;
+	const fixed = lines.map((line) => {
+		if (/^[ \t]*(?:```|~~~)/u.test(line)) {
+			fenced = !fenced;
+			return line;
+		}
+		if (fenced) return line;
+		return line.replace(/`([^`\n]*)`/gu, (whole, inner) => {
+			if ((inner.startsWith('=') || inner.startsWith('$=')) && /`/u.test(inner) === false) return '` ' + inner + ' `';
+			return whole;
+		});
+	});
+	return fixed.join('\n');
+}
+
 /** Assemble the final file text from the model output. */
 export function assembleNote(title, body, source) {
 	const date = new Date();
 	const stamp = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-	const trimmed = body.replace(/^\s*#\s+.*\n/u, '').trim();
+	const trimmed = escapeObsidianInline(body.replace(/^\s*#\s+.*\n/u, '').trim());
 	return ['---', `date: ${stamp}`, 'tags:', '  - AI', '---', '', `# ${title}`, '', `> 来源：${source}`, '', trimmed, ''].join('\n');
 }
 
@@ -167,7 +194,7 @@ export function buildRawBody(questions) {
 		parts.push(`## Q${item.no}｜${item.question}`, '');
 		parts.push(item.answer.trim() === '' ? '（该问题在原会话中没有回答）' : item.answer.trim(), '');
 	}
-	return parts.join('\n');
+	return escapeObsidianInline(parts.join('\n'));
 }
 /**
  * Write the Markdown note, then the extra formats asked for.

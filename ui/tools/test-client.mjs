@@ -302,5 +302,16 @@ assert.equal(built.chunks[0].type, 'image');
 assert.equal(built.skipped.length, 1, '读不到的要记一条跳过原因');
 rm(store, { recursive: true, force: true });
 console.log('附件: 路径解析 + data URL + 跳过不可读 全部通过');
+// ---- Obsidian Dataview：以 = 开头的行内代码会被当查询 ------------------------
+import { escapeObsidianInline } from '../package/src/background.mjs';
+const dtLine = '注意按名字一一对应，`<` 对 `<`、`=` 对 `=`、`>` 对 `>`。';
+const escapedLine = escapeObsidianInline(dtLine);
+assert.equal(escapedLine.includes('`=`'), false, '不再产出会被 Dataview 当查询的 `=`');
+assert.equal(escapedLine.includes('` = `'), true, '改成带空格的行内代码（CommonMark 会去掉两侧空格）');
+assert.equal(escapeObsidianInline('`= this.file.name`'), '` = this.file.name `', '内联 DQL 也避开');
+assert.equal(escapeObsidianInline('`$= dv.pages()`'), '` $= dv.pages() `', 'dataviewjs 也避开');
+const fencedKeep = escapeObsidianInline('```\n`=`\n```');
+assert.equal(fencedKeep.includes('`=`'), true, '代码块里的内容原样保留');
+assert.equal(escapeObsidianInline('`<=`'), '`<=`', '不是以 = 开头的代码段不动它');
 console.log('TITLE / 本次要求 / 图片提问 全部通过');
 console.log('docx 导出: 结构 + 转义 + 粗体/代码 全部通过' + (cli === undefined ? '（本机无 LibreOffice，PDF 会被跳过）' : '（发现 LibreOffice：PDF 可用）'));
